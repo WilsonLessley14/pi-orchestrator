@@ -7,9 +7,19 @@ test("parses agent_start", () => {
   assert.deepEqual(ev, { kind: "agent_start" });
 });
 
-test("parses agent_end (carries messages on the wire, which we drop)", () => {
+test("parses agent_end without willRetry (terminal end, defaults false)", () => {
   const ev = parseEventLine('{"type":"agent_end","messages":[{"role":"assistant"}]}');
-  assert.deepEqual(ev, { kind: "agent_end" });
+  assert.deepEqual(ev, { kind: "agent_end", willRetry: false });
+});
+
+test("parses agent_end with willRetry:true (mid-turn, pi will auto-retry)", () => {
+  const ev = parseEventLine('{"type":"agent_end","willRetry":true}');
+  assert.deepEqual(ev, { kind: "agent_end", willRetry: true });
+});
+
+test("parses agent_settled (the definitive turn-end signal)", () => {
+  const ev = parseEventLine('{"type":"agent_settled"}');
+  assert.deepEqual(ev, { kind: "agent_settled" });
 });
 
 test("parses tool_execution_start with args (wire field is toolName)", () => {

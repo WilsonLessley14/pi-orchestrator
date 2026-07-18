@@ -99,7 +99,7 @@ test("ages recompute against the passed clock (so a repaint makes them tick)", (
 test("foldActivity tolerates all event kinds", () => {
   const events: BuilderEvent[] = [
     { kind: "agent_start" },
-    { kind: "agent_end" },
+    { kind: "agent_end", willRetry: false },
     { kind: "tool_execution_start", tool: "t", args: {} },
     { kind: "tool_execution_end", tool: "t", isError: false },
     { kind: "message_update", text: "x" },

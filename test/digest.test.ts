@@ -11,7 +11,7 @@ const happyPath: BuilderEvent[] = [
   { kind: "tool_execution_end", tool: "bash", isError: false },
   { kind: "message_update", text: "Implemented retry logic and " },
   { kind: "message_update", text: "all tests pass." },
-  { kind: "agent_end" },
+  { kind: "agent_end", willRetry: false },
 ];
 
 test("is deterministic: same events in, same string out", () => {
@@ -56,7 +56,7 @@ test("reports success/failure split per tool", () => {
 test("collects extension_error messages", () => {
   const events: BuilderEvent[] = [
     { kind: "extension_error", message: "broken tool call" },
-    { kind: "agent_end" },
+    { kind: "agent_end", willRetry: false },
   ];
   const out = digest(events);
   assert.match(out, /Errors:.*broken tool call/);
@@ -68,7 +68,7 @@ test("derives a touched file from a tool_execution_end result", () => {
   const events: BuilderEvent[] = [
     { kind: "tool_execution_start", tool: "write", args: {} },
     { kind: "tool_execution_end", tool: "write", isError: false, result: { path: "src/shell/db.rs" } },
-    { kind: "agent_end" },
+    { kind: "agent_end", willRetry: false },
   ];
   const out = digest(events);
   assert.match(out, /Files touched:.*src\/shell\/db\.rs/);

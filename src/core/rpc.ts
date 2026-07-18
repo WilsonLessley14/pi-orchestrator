@@ -8,7 +8,15 @@
 // rest of the pipeline, but the WIRE name is `toolName`.
 export type BuilderEvent =
   | { kind: "agent_start" }
-  | { kind: "agent_end" }
+  // agent_end ends ONE low-level run. After an overflow-compaction it carries
+  // willRetry:true and pi auto-retries with ANOTHER run — so agent_end is NOT
+  // reliably "the turn is done". agent_settled is. We surface willRetry so the
+  // shell can tell a mid-turn end (keep waiting) from a terminal one.
+  | { kind: "agent_end"; willRetry: boolean }
+  // The definitive "the whole turn has settled — pi will not auto-continue
+  // (retry / compaction-retry / queued follow-up)" signal. This is what
+  // waitForEnd should key off, not agent_end.
+  | { kind: "agent_settled" }
   | { kind: "tool_execution_start"; tool: string; args?: unknown }
   | { kind: "tool_execution_end"; tool: string; isError: boolean; result?: unknown }
   | { kind: "message_update"; text: string }
@@ -50,11 +58,17 @@ export function parseEventLine(line: string): BuilderEvent | null {
     case "agent_start":
       return { kind: "agent_start" };
 
-    case "agent_end":
-      // pi's agent_end carries the full messages array; we only need the fact
-      // that the turn ended. Errors surface as extension_error / isError on
-      // tool ends, not a top-level agent_end.error.
-      return { kind: "agent_end" };
+    case "agent_end": {
+      // willRetry:true means pi will auto-retry (e.g. after overflow
+      // compaction) — the turn is NOT done. Default false when absent.
+      const willRetry = rec.willRetry === true;
+      return { kind: "agent_end", willRetry };
+    }
+
+    case "agent_settled":
+      // The whole turn has settled; pi will not auto-continue. This is the
+      // real "done" signal.
+      return { kind: "agent_settled" };
 
     case "tool_execution_start": {
       // pi's wire field is `toolName` (not `tool`). Reading `tool` here was

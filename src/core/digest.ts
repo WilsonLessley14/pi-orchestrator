@@ -61,6 +61,9 @@ export function digest(events: BuilderEvent[], finalMessageBudget = 500): string
         errors.push(ev.message);
         break;
       case "agent_end":
+      case "agent_settled":
+        // Either signals the run/turn ended; agent_settled is the definitive
+        // one but agent_end is enough to say "we saw an end".
         sawAgentEnd = true;
         break;
       default:

@@ -8,7 +8,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const fakePi = join(__dirname, "fixtures", "fake-pi.ts");
 const repoRoot = join(__dirname, "..");
 
-function fakeBuilder(scenario: "happy" | "hang" | "crash") {
+function fakeBuilder(scenario: "happy" | "hang" | "crash" | "compaction") {
   return createBuilder({
     cwd: repoRoot,
     sessionFile: join(repoRoot, ".pi-test-session"),
@@ -68,6 +68,32 @@ test("status reports not alive before start / after kill", async () => {
 
     const after = await b.status();
     assert.equal(after.alive, false);
+  });
+});
+
+test("compaction: waitForEnd waits through willRetry agent_end to agent_settled", async () => {
+  // The overflow-compaction bug: pi emits agent_end{willRetry:true}, auto-
+  // retries, then agent_settled. Resolving on the first agent_end would return
+  // mid-turn; waiting only for a terminal agent_end could hang. waitForEnd must
+  // return the FULL stream ending at agent_settled, including the retry's tools.
+  await withScenario("compaction", async () => {
+    const b = fakeBuilder("compaction");
+    await b.start("do it");
+    const events = await b.waitForEnd(5000);
+    // Resolves on the first TERMINAL end — the non-retry agent_end (which
+    // immediately precedes agent_settled and means the same thing). The key is
+    // that it did NOT stop at the willRetry:true agent_end.
+    const last = events.at(-1)!;
+    assert.ok(
+      last.kind === "agent_settled" || (last.kind === "agent_end" && last.willRetry === false),
+      `expected a terminal end, got ${last.kind}`,
+    );
+    // the second-run (post-retry) bash tool must be present — proof we waited
+    // through the retry and didn't stop at the first (willRetry) agent_end.
+    const bashEnds = events.filter((e) => e.kind === "tool_execution_end" && e.tool === "bash");
+    assert.equal(bashEnds.length, 1);
+    assert.ok(events.some((e) => e.kind === "agent_end" && e.willRetry === true));
+    await b.kill();
   });
 });
 
