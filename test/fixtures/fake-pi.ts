@@ -15,11 +15,21 @@ import { createInterface } from "node:readline";
 
 const scenario = process.env.FAKE_PI_SCENARIO ?? "happy";
 
+// Report the --session-dir this child was spawned against so tests can assert
+// that freshSession() rotates it between phases. Mirrors pi's real arg.
+const sessionDirIdx = process.argv.indexOf("--session-dir");
+const sessionDir = sessionDirIdx !== -1 ? process.argv[sessionDirIdx + 1] : "";
+
 function emit(obj: unknown) {
   process.stdout.write(JSON.stringify(obj) + "\n");
 }
 
 const rl = createInterface({ input: process.stdin, terminal: false });
+
+// Exit promptly when the parent closes our stdin (builder.kill() does
+// child.stdin.end()). Without this the child lingers after kill(), keeping the
+// test runner's event loop alive and hanging `node --test` on exit.
+rl.on("close", () => process.exit(0));
 
 rl.on("line", (line) => {
   if (line.trim() === "") return;
@@ -35,7 +45,13 @@ rl.on("line", (line) => {
   const id = cmd.id;
 
   if (command === "get_state") {
-    emit({ type: "response", id, command: "get_state", success: true, data: { messageCount: 1 } });
+    emit({
+      type: "response",
+      id,
+      command: "get_state",
+      success: true,
+      data: { messageCount: 1, sessionDir },
+    });
     return;
   }
 
