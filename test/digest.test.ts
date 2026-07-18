@@ -53,14 +53,25 @@ test("reports success/failure split per tool", () => {
   assert.match(out, /bash \(1 ok, 1 failed\)/);
 });
 
-test("collects extension_error messages and agent_end error", () => {
+test("collects extension_error messages", () => {
   const events: BuilderEvent[] = [
     { kind: "extension_error", message: "broken tool call" },
-    { kind: "agent_end", error: "unexpected termination" },
+    { kind: "agent_end" },
   ];
   const out = digest(events);
   assert.match(out, /Errors:.*broken tool call/);
-  assert.match(out, /Errors:.*unexpected termination/);
+});
+
+test("derives a touched file from a tool_execution_end result", () => {
+  // write/edit report the path in their result even when we didn't see it in
+  // start args — the digest should surface it as a touched file.
+  const events: BuilderEvent[] = [
+    { kind: "tool_execution_start", tool: "write", args: {} },
+    { kind: "tool_execution_end", tool: "write", isError: false, result: { path: "src/shell/db.rs" } },
+    { kind: "agent_end" },
+  ];
+  const out = digest(events);
+  assert.match(out, /Files touched:.*src\/shell\/db\.rs/);
 });
 
 test("handles an empty event stream", () => {

@@ -58,11 +58,11 @@ rl.on("line", (line) => {
       process.exit(1);
     }
 
-    // happy / respond
+    // happy / respond — field names match pi's real wire (toolName, not tool).
     emit({ type: "agent_start" });
-    emit({ type: "tool_execution_start", tool: "bash", args: { cmd: "echo hi" } });
-    emit({ type: "tool_execution_end", tool: "bash", isError: false });
+    emit({ type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { cmd: "echo hi" } });
+    emit({ type: "tool_execution_end", toolCallId: "t1", toolName: "bash", isError: false, result: "hi" });
     emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "done" } });
-    emit({ type: "agent_end" });
+    emit({ type: "agent_end", messages: [] });
   }
 });

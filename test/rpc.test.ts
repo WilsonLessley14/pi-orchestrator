@@ -7,32 +7,38 @@ test("parses agent_start", () => {
   assert.deepEqual(ev, { kind: "agent_start" });
 });
 
-test("parses agent_end without error", () => {
-  const ev = parseEventLine('{"type":"agent_end"}');
-  assert.deepEqual(ev, { kind: "agent_end", error: undefined });
+test("parses agent_end (carries messages on the wire, which we drop)", () => {
+  const ev = parseEventLine('{"type":"agent_end","messages":[{"role":"assistant"}]}');
+  assert.deepEqual(ev, { kind: "agent_end" });
 });
 
-test("parses agent_end with error", () => {
-  const ev = parseEventLine('{"type":"agent_end","error":"boom"}');
-  assert.deepEqual(ev, { kind: "agent_end", error: "boom" });
-});
-
-test("parses tool_execution_start with args", () => {
-  const ev = parseEventLine('{"type":"tool_execution_start","tool":"bash","args":{"cmd":"ls"}}');
+test("parses tool_execution_start with args (wire field is toolName)", () => {
+  const ev = parseEventLine('{"type":"tool_execution_start","toolCallId":"t1","toolName":"bash","args":{"cmd":"ls"}}');
   assert.deepEqual(ev, { kind: "tool_execution_start", tool: "bash", args: { cmd: "ls" } });
 });
 
-test("parses tool_execution_end success and failure", () => {
-  const ok = parseEventLine('{"type":"tool_execution_end","tool":"bash","isError":false}');
-  assert.deepEqual(ok, { kind: "tool_execution_end", tool: "bash", isError: false });
+test("tool_execution_start with the OLD `tool` field is dropped (regression guard)", () => {
+  // pi's real field is `toolName`; a bare `tool` must NOT parse — this was the
+  // churn bug where every builder tool call was silently dropped.
+  assert.equal(parseEventLine('{"type":"tool_execution_start","tool":"bash"}'), null);
+});
 
-  const fail = parseEventLine('{"type":"tool_execution_end","tool":"bash","isError":true}');
-  assert.deepEqual(fail, { kind: "tool_execution_end", tool: "bash", isError: true });
+test("parses tool_execution_end success and failure (with result)", () => {
+  const ok = parseEventLine('{"type":"tool_execution_end","toolCallId":"t1","toolName":"bash","isError":false,"result":"ok"}');
+  assert.deepEqual(ok, { kind: "tool_execution_end", tool: "bash", isError: false, result: "ok" });
+
+  const fail = parseEventLine('{"type":"tool_execution_end","toolCallId":"t1","toolName":"bash","isError":true}');
+  assert.deepEqual(fail, { kind: "tool_execution_end", tool: "bash", isError: true, result: undefined });
 });
 
 test("parses message_update (text from nested assistantMessageEvent.delta)", () => {
   const ev = parseEventLine('{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"hello"}}');
   assert.deepEqual(ev, { kind: "message_update", text: "hello" });
+});
+
+test("message_update ignores thinking_delta (only text_delta counts as reply)", () => {
+  const ev = parseEventLine('{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"hmm"}}');
+  assert.deepEqual(ev, { kind: "message_update", text: "" });
 });
 
 test("message_update with no delta yields empty text", () => {
