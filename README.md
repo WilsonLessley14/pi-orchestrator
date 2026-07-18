@@ -25,6 +25,21 @@ boundary), drafts a full spec that references the domain and proposes any
 changes to it, then refines section by section and lint-checks the result.
 Greenfield projects establish `DOMAIN.md` first.
 
+## Implementing a spec
+
+In a pi session (local model), the `implement` skill puts you in the
+orchestrator role:
+
+```
+/implement specs/my-feature.md
+```
+
+It loads the spec (`/spec-check`), then runs each checkpoint through the
+builder agent (`builder_run`), validates the result by running that
+checkpoint's own `### Validation` commands, and only advances when they pass —
+remediating via `builder_message` when they don't. The orchestrator never
+implements; it supervises and validates.
+
 ## Usage sketch
 
 ```sh
