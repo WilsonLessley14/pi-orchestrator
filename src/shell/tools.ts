@@ -15,7 +15,7 @@ import { parseSpec, type Spec, type Checkpoint } from "../core/spec.ts";
 import { transition, type RunState } from "../core/state.ts";
 import { decide, type FailureKind } from "../core/policy.ts";
 import { digest } from "../core/digest.ts";
-import { renderWidgetPanels, type CheckpointOutcome, type BuilderInfo } from "../core/render.ts";
+import { renderWidgetPanels, type CheckpointOutcome, type BuilderInfo, type WidgetModel } from "../core/render.ts";
 import { foldActivity, renderActivity, type BuilderActivity } from "../core/activity.ts";
 import { createBuilder, ProcessExitedError, TimeoutError } from "./builder.ts";
 import { makeSlot, type AgentSlot, type AgentRole } from "./agent-slot.ts";
@@ -146,30 +146,40 @@ export function registerAll(pi: ExtensionAPI): void {
     },
   });
 
-  // Build the widget as a pi-tui Component so setWidget hands us the real
-  // terminal width in render() — needed to split the two half-width panels.
-  // The snapshot is captured now; render() only lays it out for the width.
-  // NOTE: renders orchestrator + builder panels today. When the reviewer slots
-  // in, this becomes an N-panel render driven by r.agents + r.activeRole (for
-  // active/dimmed emphasis); the per-agent data already lives on the slots.
-  function paintWidget(ctx: ExtensionContext, r: RunContext, builderInfoSnapshot: BuilderInfo): void {
+  // Synchronous per-agent info for the widget: liveness inferred from being the
+  // active agent (events flowing), turn omitted (no async get_state), ctx %
+  // from the slot's cached window + last input tokens. The transition-time
+  // refreshWidget refreshes the cache via slotInfo (async).
+  function slotInfoSync(r: RunContext, slot: AgentSlot): BuilderInfo {
+    const alive = r.activeRole === slot.role;
+    return { alive, contextPct: computePct(slot.activity, slot.contextWindow) };
+  }
+
+  // Build the three-panel widget model and hand it to setWidget as a Component
+  // (so render() gets the real terminal width). orchestrator | builder |
+  // reviewer, with the non-active panels dimmed. Reviewer panel appears once a
+  // reviewer slot exists.
+  function paintWidget(ctx: ExtensionContext, r: RunContext): void {
     const atMs = Date.now();
-    const activity = builderSlot(r).activity;
-    // Orchestrator's own context %: pi computes it for us (null right after a
-    // compaction, before the next response).
     const orchPct = ctx.getContextUsage?.()?.percent ?? undefined;
-    const state = r.state;
-    const checkpoints = r.spec.checkpoints;
-    const outcomes = outcomesArray(r);
+    const builder = builderSlot(r);
+    const reviewer = r.agents.get("reviewer");
+    const model: WidgetModel = {
+      state: r.state,
+      checkpoints: r.spec.checkpoints,
+      outcomes: outcomesArray(r),
+      orchestratorPct: orchPct ?? undefined,
+      activeRole: r.activeRole,
+      builder: { info: slotInfoSync(r, builder), activity: builder.activity },
+      reviewer: reviewer ? { info: slotInfoSync(r, reviewer), activity: reviewer.activity } : undefined,
+    };
     ctx.ui.setWidget(
       WIDGET_KEY,
       () => ({
-        render: (width: number) =>
-          renderWidgetPanels(state, checkpoints, outcomes, builderInfoSnapshot, atMs, width, activity, orchPct ?? undefined),
+        render: (width: number) => renderWidgetPanels(model, atMs, width),
         // pi's Component requires invalidate() — called on theme change / forced
         // re-render. Our render is stateless (recomputed from the snapshot each
         // call), so there's no cache to drop; a no-op satisfies the contract.
-        // (The real pi-tui type surfaced this: our old factory omitted it.)
         invalidate: () => {},
       }),
       { placement: "aboveEditor" },
@@ -177,8 +187,11 @@ export function registerAll(pi: ExtensionAPI): void {
   }
 
   async function refreshWidget(r: RunContext, ctx: ExtensionContext): Promise<void> {
-    const info: BuilderInfo = await slotInfo(builderSlot(r));
-    paintWidget(ctx, r, info);
+    // Refresh the active agent's cached window/turn via async get_state, then
+    // paint. When idle (no active agent), refresh the builder's as a default.
+    const active = activeSlot(r) ?? builderSlot(r);
+    await slotInfo(active);
+    paintWidget(ctx, r);
   }
 
   // Agent ctx %: last message's input tokens (usage.input, tracked in activity
@@ -547,10 +560,9 @@ export function registerAll(pi: ExtensionAPI): void {
     const livePaint = () => {
       const r = run;
       if (!r) return;
-      // Fast path: no async get_state. ctx % uses the slot's cached window
-      // (populated by the transition-time refreshWidget's slotInfo).
-      const info: BuilderInfo = { alive: true, contextPct: computePct(builder0.activity, builder0.contextWindow) };
-      paintWidget(ctx, r, info);
+      // Fast path: no async get_state. paintWidget reads the slots' cached
+      // windows + activity to build all panels synchronously.
+      paintWidget(ctx, r);
     };
 
     // Stall watchdog: if the builder emits no events for STALL_WARN_MS during a
