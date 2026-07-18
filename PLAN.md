@@ -66,10 +66,10 @@ The grammar is defined in [SPEC_FORMAT.md](SPEC_FORMAT.md). One parser
 1. **`lint-spec <file>`** — CLI, a thin imperative shell around
    `core/spec.ts`, distributed as a flake package (`nix run`, or on PATH via
    the dendritic module). Run it after a frontier model hands over a spec.
-2. **`spec-review` skill** — agent skill (skills/spec-review/SKILL.md) that
-   runs lint-spec and minimally repairs *formatting* violations without
-   touching requirement content. For the "spec is 95% fine but hallucinated
-   formatting breaks the parse" case.
+2. **`spec-review` skill** — agent skill
+   (skills/pi-agent/spec-review/SKILL.md) that runs lint-spec and minimally
+   repairs *formatting* violations without touching requirement content. For
+   the "spec is 95% fine but hallucinated formatting breaks the parse" case.
 3. **Orchestrator startup** — parses the spec before any run begins; refuses
    invalid specs. Free, since it uses the same parser.
 
@@ -186,4 +186,9 @@ Written down so this never grows a Grafana:
 - Confirm pi discovers extensions through a *symlinked* directory in
   `~/.pi/agent/extensions/` and skills in `~/.pi/agent/skills/` (llamactl's
   models.json symlink suggests symlinks are fine).
+- Skills are split by harness: `skills/pi-agent/*` (local-model skills like
+  spec-review) link into `~/.pi/agent/skills/`; `skills/claude/*` (frontier
+  authoring skills like start-session) link into `~/.claude/skills/`.
+  `pi-orchestrator-setup` links both and clears its own prior links so a
+  skill moving between harnesses doesn't orphan.
 - Exact shape of RPC `get_state` output for the widget footer (ctx %, turn).

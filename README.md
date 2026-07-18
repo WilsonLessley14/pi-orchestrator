@@ -29,7 +29,7 @@ Greenfield projects establish `DOMAIN.md` first.
 
 ```sh
 lint-spec specs/my-feature.md   # stage-1 validation, same parser the extension uses
-pi-orchestrator-setup           # symlink extension + skills into ~/.pi/agent
+pi-orchestrator-setup           # symlink extension + pi/claude skills into their harness dirs
 pi                              # drive the orchestrator interactively; /spec-check, builder_* tools
 ```
 
