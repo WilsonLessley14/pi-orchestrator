@@ -1,24 +1,22 @@
-// Pure. The orchestrator is allowed a `bash` tool ONLY to run validation
-// commands — never to author code. The pi --tools allowlist can't express
-// "bash but not writing" (bash is one tool), and the model was observed using
+// Pure. The orchestrator's `bash` is for READ-ONLY DIAGNOSIS only — never to
+// author code and never to run/build the project (that's the builder's job;
+// validation is the reviewer's job). The pi --tools allowlist can't express
+// "bash but read-only" (bash is one tool), and the model was observed using
 // `cat > file` to implement directly. This guard closes that gap: an allowlist
-// of known validation/read verbs. Anything whose command isn't clearly one of
-// those is blocked, so a novel write trick can't slip through — the safe
-// failure mode is a legit command being rejected until its verb is added.
+// of read-only inspection verbs. Build/test/run runners (cargo, npm, go, …) are
+// DELIBERATELY excluded — `cargo run` executes arbitrary code, and running
+// validation is no longer the orchestrator's role. Anything not clearly a
+// read-only command is blocked; the safe failure mode is a legit inspect
+// command rejected until its verb is added.
 //
 // The shell wires this into pi's on("tool_call") hook (which can block a tool
 // before it runs). This file only decides; it never executes anything.
 
-// First tokens we accept. Validation/build/test runners + read-only inspection.
-// Deliberately conservative: add a verb here when a real validation command
-// needs it, rather than loosening the matcher.
+// First tokens we accept: read-only inspection ONLY. No build/test/run runners.
 const ALLOWED_VERBS = new Set<string>([
-  // build / test / lint runners
-  "cargo", "just", "make", "npm", "pnpm", "yarn", "node", "go", "python", "python3",
-  "pytest", "ruff", "mypy", "tsc", "deno", "bun", "rustc", "clippy-driver",
-  // read-only inspection
   "ls", "cat", "grep", "rg", "find", "head", "tail", "wc", "file", "stat",
-  "echo", "true", "false", "test", "[", "pwd", "which", "env",
+  "echo", "true", "false", "test", "[", "pwd", "which", "env", "diff", "tree",
+  "realpath", "dirname", "basename", "sort", "uniq", "cut", "column",
 ]);
 
 // git is allowed only for read-only subcommands — `git status/diff/log/show`
