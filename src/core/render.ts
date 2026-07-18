@@ -125,7 +125,7 @@ export function renderWidgetPanels(
   // Titles are plain text; renderPanel colors the whole border + title with
   // the panel color, so wrapping them in fg() here would double-escape.
   const status: Panel = {
-    title: "status",
+    title: "orchestrator",
     color: LILAC,
     body: statusBody(state, checkpoints, outcomes, nowMs),
   };

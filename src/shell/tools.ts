@@ -284,21 +284,46 @@ export function registerAll(pi: ExtensionAPI): void {
     };
 
     // Live builder view: fold each streamed event into the activity snapshot
-    // and repaint the widget (throttled) so the TUI shows the builder's current
-    // tool/file and streamed text mid-run — not just a post-hoc digest. This is
+    // and repaint the widget (throttled) so the TUI shows the builder's recent
+    // tool log and streamed text mid-run — not just a post-hoc digest. This is
     // a pure-data push (no async get_state); events flowing implies alive.
     let lastPaintMs = 0;
+    const livePaint = () => {
+      const r = run;
+      if (!r) return;
+      const info: BuilderInfo = { alive: true };
+      paintWidget(ctx, r.state, r.spec, outcomesArray(r), info, r.activity);
+    };
+
+    // Heartbeat: repaint every second while the builder is running so the
+    // per-entry "(Ns)" ages actually tick — without this the widget only
+    // repaints when a new event arrives, freezing the age between events (the
+    // "0s never updates" bug). The interval runs only during a live turn.
+    let tick: ReturnType<typeof setInterval> | null = null;
+    const stopTick = () => {
+      if (tick) {
+        clearInterval(tick);
+        tick = null;
+      }
+    };
+    const startTick = () => {
+      if (tick) return;
+      tick = setInterval(livePaint, 1000);
+      if (typeof tick.unref === "function") tick.unref(); // don't keep the process alive
+    };
+
     builder.onEvent((event) => {
       const r = run;
       if (!r) return;
       const now = Date.now();
       r.activity = foldActivity(r.activity, event, now);
+
+      if (event.kind === "agent_start") startTick();
+      if (event.kind === "agent_end") stopTick();
+
       if (now - lastPaintMs < WIDGET_THROTTLE_MS && event.kind !== "agent_end") return;
       lastPaintMs = now;
-      // Live path has no fresh get_state; turn is filled by the transition-time
-      // refreshWidget. Here we show liveness + the streaming activity.
-      const info: BuilderInfo = { alive: true };
-      paintWidget(ctx, r.state, r.spec, outcomesArray(r), info, r.activity);
+      livePaint();
     });
 
     await refreshWidget(run, ctx);

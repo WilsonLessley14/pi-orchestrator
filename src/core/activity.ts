@@ -1,23 +1,27 @@
-// Pure. Folds the builder's live event stream into a small snapshot of what
-// the builder is doing *right now* — the current tool/file and a short tail of
-// its streaming text — so the shell can surface it in the TUI widget during a
-// run (not just as a post-hoc digest). Deterministic: same events + clock in,
-// same snapshot out.
+// Pure. Folds the builder's live event stream into a rolling snapshot of what
+// it's been doing — the last few tool invocations (each with its own
+// timestamp) plus a short tail of its streamed reply text — so the shell can
+// surface a live "peek" in the TUI widget during a run, not just a post-hoc
+// digest. Deterministic: same events + clock in, same snapshot out.
 
 import type { BuilderEvent } from "./rpc.ts";
 
+export interface ToolEntry {
+  tool: string;
+  file?: string;
+  atMs: number;
+}
+
 export interface BuilderActivity {
-  /** Most recent tool the builder invoked this turn, if any. */
-  lastTool?: string;
-  /** File path from that tool's args, if it named one. */
-  lastFile?: string;
+  /** Rolling ring buffer of recent tool invocations, oldest first. */
+  recent: ToolEntry[];
   /** Rolling tail of the builder's streamed reply text (not thinking). */
   textTail: string;
-  /** Monotonic ms of the last event we folded — powers the "Ns ago" heartbeat. */
-  lastEventAtMs: number;
 }
 
 const FILE_ARG_KEYS = ["path", "file_path", "filePath", "file"];
+// How many recent tool entries to keep. The widget shows at most this many.
+const MAX_RECENT = 5;
 
 function extractFilePath(args: unknown): string | undefined {
   if (typeof args !== "object" || args === null) return undefined;
@@ -29,26 +33,27 @@ function extractFilePath(args: unknown): string | undefined {
   return undefined;
 }
 
-export function emptyActivity(nowMs: number): BuilderActivity {
-  return { textTail: "", lastEventAtMs: nowMs };
+export function emptyActivity(_nowMs: number): BuilderActivity {
+  return { recent: [], textTail: "" };
 }
 
 // Fold one event into the activity snapshot. Pure — returns a new object,
 // never mutates. `tailBudget` caps textTail so a long turn can't grow it
-// unbounded (the widget only shows the last few lines anyway).
+// unbounded. `maxRecent` bounds the tool-history ring buffer.
 export function foldActivity(
   prev: BuilderActivity,
   event: BuilderEvent,
   nowMs: number,
   tailBudget = 600,
+  maxRecent = MAX_RECENT,
 ): BuilderActivity {
-  const next: BuilderActivity = { ...prev, lastEventAtMs: nowMs };
+  const next: BuilderActivity = { recent: prev.recent, textTail: prev.textTail };
 
   switch (event.kind) {
     case "tool_execution_start": {
-      next.lastTool = event.tool;
-      const file = extractFilePath(event.args);
-      next.lastFile = file; // undefined clears when a tool has no file arg
+      const entry: ToolEntry = { tool: event.tool, file: extractFilePath(event.args), atMs: nowMs };
+      // Append newest, keep only the last maxRecent.
+      next.recent = [...prev.recent, entry].slice(-maxRecent);
       break;
     }
     case "message_update": {
@@ -61,8 +66,8 @@ export function foldActivity(
       break;
     }
     case "agent_start":
-      // New turn: reset the text tail but keep lastTool/lastFile until the
-      // builder does something, so the widget isn't blank at turn start.
+      // New turn: clear the streamed-text tail, but KEEP the recent tool
+      // history so the log rolls across turns rather than blanking each turn.
       next.textTail = "";
       break;
     default:
@@ -72,26 +77,26 @@ export function foldActivity(
   return next;
 }
 
-// Render the activity into widget lines (pure). Returns [] when there's
-// nothing to show yet, so the caller can omit the section entirely.
+// Render the activity into widget lines (pure). Returns [] when there's nothing
+// to show yet. `nowMs` is the current clock so each entry's age is recomputed
+// on every paint — a periodic repaint makes the "(Ns)" ages tick.
 export function renderActivity(
   activity: BuilderActivity,
   nowMs: number,
-  tailLines = 3,
+  tailLines = 2,
   tailWidth = 44,
 ): string[] {
   const lines: string[] = [];
 
-  if (activity.lastTool) {
-    const target = activity.lastFile ? ` ${activity.lastFile}` : "";
-    const ago = Math.max(0, Math.floor((nowMs - activity.lastEventAtMs) / 1000));
-    lines.push(`  ▶ ${activity.lastTool}${target}  (${ago}s ago)`);
+  for (const entry of activity.recent) {
+    const target = entry.file ? ` ${entry.file}` : "";
+    const ago = Math.max(0, Math.floor((nowMs - entry.atMs) / 1000));
+    lines.push(`  ▸ ${entry.tool}${target}  (${ago}s)`);
   }
 
   const tail = activity.textTail.trim();
   if (tail) {
-    // Wrap the tail to tailWidth and show the last `tailLines` lines — the
-    // "what's it saying right now" view, quote-styled.
+    // A short tail of the builder's streamed reply, wrapped, below the tool log.
     const wrapped = wrap(tail, tailWidth).slice(-tailLines);
     for (const w of wrapped) lines.push(`  ${w}`);
   }

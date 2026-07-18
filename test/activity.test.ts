@@ -3,37 +3,48 @@ import assert from "node:assert/strict";
 import { emptyActivity, foldActivity, renderActivity } from "../src/core/activity.ts";
 import type { BuilderEvent } from "../src/core/rpc.ts";
 
-test("emptyActivity starts blank with the given clock", () => {
+test("emptyActivity starts with no history and empty text", () => {
   const a = emptyActivity(1000);
+  assert.deepEqual(a.recent, []);
   assert.equal(a.textTail, "");
-  assert.equal(a.lastEventAtMs, 1000);
-  assert.equal(a.lastTool, undefined);
 });
 
-test("tool_execution_start records tool + file from args", () => {
+test("tool_execution_start appends a rolling entry with tool + file + time", () => {
   let a = emptyActivity(0);
   a = foldActivity(a, { kind: "tool_execution_start", tool: "write", args: { path: "src/db.rs" } }, 100);
-  assert.equal(a.lastTool, "write");
-  assert.equal(a.lastFile, "src/db.rs");
-  assert.equal(a.lastEventAtMs, 100);
+  assert.equal(a.recent.length, 1);
+  assert.deepEqual(a.recent[0], { tool: "write", file: "src/db.rs", atMs: 100 });
 });
 
-test("a tool with no file arg clears lastFile", () => {
+test("the log rolls: keeps only the last N tool entries, newest last", () => {
   let a = emptyActivity(0);
-  a = foldActivity(a, { kind: "tool_execution_start", tool: "write", args: { path: "a.rs" } }, 10);
-  a = foldActivity(a, { kind: "tool_execution_start", tool: "bash", args: { cmd: "ls" } }, 20);
-  assert.equal(a.lastTool, "bash");
-  assert.equal(a.lastFile, undefined);
+  for (let i = 0; i < 8; i++) {
+    a = foldActivity(a, { kind: "tool_execution_start", tool: `t${i}`, args: {} }, i * 10);
+  }
+  // default max is 5
+  assert.equal(a.recent.length, 5);
+  assert.equal(a.recent[0].tool, "t3"); // t0..t2 rolled off
+  assert.equal(a.recent.at(-1)!.tool, "t7");
 });
 
-test("message_update text accumulates into the tail", () => {
+test("each entry keeps its own timestamp (ages are per-line)", () => {
   let a = emptyActivity(0);
-  a = foldActivity(a, { kind: "message_update", text: "wiring the " }, 10);
-  a = foldActivity(a, { kind: "message_update", text: "config loader" }, 20);
-  assert.equal(a.textTail, "wiring the config loader");
+  a = foldActivity(a, { kind: "tool_execution_start", tool: "read", args: { path: "a" } }, 1000);
+  a = foldActivity(a, { kind: "tool_execution_start", tool: "read", args: { path: "b" } }, 4000);
+  const lines = renderActivity(a, 5000); // now = 5s
+  // first entry is 4s old, second is 1s old
+  assert.ok(lines.some((l) => l.includes("read a") && l.includes("(4s)")));
+  assert.ok(lines.some((l) => l.includes("read b") && l.includes("(1s)")));
 });
 
-test("text tail is capped to the budget (keeps the most recent)", () => {
+test("a tool with no file arg shows just the tool name", () => {
+  let a = emptyActivity(0);
+  a = foldActivity(a, { kind: "tool_execution_start", tool: "bash", args: { cmd: "cargo test" } }, 10);
+  const lines = renderActivity(a, 10);
+  assert.ok(lines.some((l) => /▸ bash\b/.test(l) && !l.includes("cargo test")));
+});
+
+test("message_update text accumulates into the tail (capped)", () => {
   let a = emptyActivity(0);
   a = foldActivity(a, { kind: "message_update", text: "x".repeat(1000) }, 10, 50);
   a = foldActivity(a, { kind: "message_update", text: "TAILEND" }, 20, 50);
@@ -41,37 +52,34 @@ test("text tail is capped to the budget (keeps the most recent)", () => {
   assert.ok(a.textTail.endsWith("TAILEND"));
 });
 
-test("agent_start resets the text tail but keeps last tool/file", () => {
+test("agent_start clears the text tail but KEEPS the tool log (rolls across turns)", () => {
   let a = emptyActivity(0);
   a = foldActivity(a, { kind: "tool_execution_start", tool: "write", args: { path: "a.rs" } }, 10);
   a = foldActivity(a, { kind: "message_update", text: "some reply" }, 20);
   a = foldActivity(a, { kind: "agent_start" }, 30);
   assert.equal(a.textTail, "");
-  assert.equal(a.lastTool, "write"); // kept so the widget isn't blank at turn start
+  assert.equal(a.recent.length, 1); // history preserved
+  assert.equal(a.recent[0].tool, "write");
 });
 
 test("foldActivity is pure — does not mutate its input", () => {
   const a = emptyActivity(0);
-  const b = foldActivity(a, { kind: "message_update", text: "hi" }, 10);
-  assert.equal(a.textTail, "");
+  const b = foldActivity(a, { kind: "tool_execution_start", tool: "read", args: {} }, 10);
+  assert.equal(a.recent.length, 0);
   assert.notEqual(a, b);
+  assert.notEqual(a.recent, b.recent);
 });
 
-test("renderActivity shows the current tool with a heartbeat age", () => {
+test("renderActivity shows recent tool calls, oldest first, then the text tail", () => {
   let a = emptyActivity(0);
-  a = foldActivity(a, { kind: "tool_execution_start", tool: "write", args: { path: "src/db.rs" } }, 1000);
-  const lines = renderActivity(a, 4000); // 3s later
-  assert.ok(lines.some((l) => l.includes("write") && l.includes("src/db.rs") && l.includes("3s ago")));
-});
-
-test("renderActivity wraps and tails the streamed text", () => {
-  let a = emptyActivity(0);
-  const long = "now wiring the config loader so that ops.rs can resolve the db path from the environment";
-  a = foldActivity(a, { kind: "message_update", text: long }, 10);
-  const lines = renderActivity(a, 20, 3, 30);
-  const textLines = lines.filter((l) => !l.includes("s ago)"));
-  assert.ok(textLines.length > 0 && textLines.length <= 3);
-  assert.ok(textLines.every((l) => l.length <= 32)); // 30 + "  " indent
+  a = foldActivity(a, { kind: "tool_execution_start", tool: "read", args: { path: "Cargo.toml" } }, 100);
+  a = foldActivity(a, { kind: "tool_execution_start", tool: "write", args: { path: "src/lib.rs" } }, 200);
+  a = foldActivity(a, { kind: "message_update", text: "wiring the module tree" }, 300);
+  const lines = renderActivity(a, 300);
+  const readIdx = lines.findIndex((l) => l.includes("read Cargo.toml"));
+  const writeIdx = lines.findIndex((l) => l.includes("write src/lib.rs"));
+  const textIdx = lines.findIndex((l) => l.includes("wiring the module"));
+  assert.ok(readIdx >= 0 && writeIdx > readIdx && textIdx > writeIdx);
 });
 
 test("renderActivity returns nothing when there's no activity yet", () => {
@@ -79,14 +87,15 @@ test("renderActivity returns nothing when there's no activity yet", () => {
   assert.deepEqual(renderActivity(a, 0), []);
 });
 
-test("renderActivity is deterministic", () => {
+test("ages recompute against the passed clock (so a repaint makes them tick)", () => {
   let a = emptyActivity(0);
-  a = foldActivity(a, { kind: "tool_execution_start", tool: "bash", args: {} }, 100);
-  a = foldActivity(a, { kind: "message_update", text: "done" }, 200);
-  assert.deepEqual(renderActivity(a, 300), renderActivity(a, 300));
+  a = foldActivity(a, { kind: "tool_execution_start", tool: "read", args: {} }, 1000);
+  const at3s = renderActivity(a, 4000)[0];
+  const at10s = renderActivity(a, 11000)[0];
+  assert.match(at3s, /\(3s\)/);
+  assert.match(at10s, /\(10s\)/);
 });
 
-// Sanity: the fold handles every event kind without throwing.
 test("foldActivity tolerates all event kinds", () => {
   const events: BuilderEvent[] = [
     { kind: "agent_start" },
@@ -99,5 +108,5 @@ test("foldActivity tolerates all event kinds", () => {
   ];
   let a = emptyActivity(0);
   for (const e of events) a = foldActivity(a, e, 1);
-  assert.ok(a); // no throw
+  assert.ok(a);
 });
