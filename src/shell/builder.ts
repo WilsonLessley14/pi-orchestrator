@@ -1,0 +1,186 @@
+// Imperative shell. Child-process management for the `pi --mode rpc` builder.
+// All framing goes through core/rpc.ts; all failure reactions go through
+// core/policy.ts. No decision logic lives here — this file only spawns,
+// writes, reads, and buffers.
+
+import { spawn, type ChildProcessByStdio } from "node:child_process";
+import type { Writable, Readable } from "node:stream";
+import { createInterface } from "node:readline";
+import { randomUUID } from "node:crypto";
+import { encodeCommand, parseEventLine, type BuilderEvent, type Command } from "../core/rpc.ts";
+
+export interface BuilderHandle {
+  /** Send the tranche prompt. Spawns the child if not running. */
+  start(task: string): Promise<void>;
+  /** Follow-up message into the same session. */
+  send(text: string): Promise<void>;
+  /** Liveness + get_state snapshot. */
+  status(): Promise<{ alive: boolean; state?: unknown }>;
+  /** Block until agent_end; reject on timeout or process exit. */
+  waitForEnd(timeoutMs: number): Promise<BuilderEvent[]>;
+  /** Hard stop. Next start() begins a fresh session. */
+  kill(): Promise<void>;
+}
+
+export interface SpawnOptions {
+  cwd: string;
+  /** Session file path — respawning with the same file resumes the session. */
+  sessionFile: string;
+  piBin?: string;
+  /** Test hook: override argv entirely (defaults to `[piBin, --mode, rpc, --session-dir, sessionFile]`). */
+  spawnArgv?: string[];
+  spawnCommand?: string;
+}
+
+class ProcessExitedError extends Error {
+  code: number | null;
+  constructor(code: number | null) {
+    super(`builder process exited (code ${code ?? "null"})`);
+    this.code = code;
+  }
+}
+
+class TimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`timed out waiting for agent_end after ${timeoutMs}ms`);
+  }
+}
+
+export { ProcessExitedError, TimeoutError };
+
+export function createBuilder(opts: SpawnOptions): BuilderHandle {
+  let child: ChildProcessByStdio<Writable, Readable, null> | null = null;
+  let rl: ReturnType<typeof createInterface> | null = null;
+  let exited: { code: number | null } | null = null;
+  let sinceLastPrompt: BuilderEvent[] = [];
+  const pendingResponses = new Map<string, (ev: Extract<BuilderEvent, { kind: "response" }>) => void>();
+
+  function ensureSpawned(): ChildProcessByStdio<Writable, Readable, null> {
+    if (child && !exited) return child;
+
+    exited = null;
+    sinceLastPrompt = [];
+    const command = opts.spawnCommand ?? opts.piBin ?? "pi";
+    const argv = opts.spawnArgv ?? ["--mode", "rpc", "--session-dir", opts.sessionFile];
+    const proc = spawn(command, argv, { cwd: opts.cwd, stdio: ["pipe", "pipe", "inherit"] });
+
+    const lineReader = createInterface({ input: proc.stdout, terminal: false });
+    lineReader.on("line", (line) => {
+      if (child !== proc) return; // stale handler from a respawned/killed process
+      const ev = parseEventLine(line);
+      if (ev === null) return;
+      sinceLastPrompt.push(ev);
+      if (ev.kind === "response") {
+        const resolve = pendingResponses.get(ev.id);
+        if (resolve) {
+          pendingResponses.delete(ev.id);
+          resolve(ev);
+        }
+      }
+    });
+
+    proc.on("exit", (code) => {
+      if (child !== proc) return; // stale handler from a respawned/killed process
+      exited = { code };
+    });
+
+    child = proc;
+    rl = lineReader;
+    return proc;
+  }
+
+  function write(cmd: Command) {
+    const proc = ensureSpawned();
+    proc.stdin.write(encodeCommand(cmd) + "\n");
+  }
+
+  async function start(task: string): Promise<void> {
+    sinceLastPrompt = [];
+    write({ kind: "prompt", id: randomUUID(), text: task });
+  }
+
+  async function send(text: string): Promise<void> {
+    sinceLastPrompt = [];
+    write({ kind: "steer", id: randomUUID(), text });
+  }
+
+  async function status(): Promise<{ alive: boolean; state?: unknown }> {
+    if (!child || exited) return { alive: false };
+
+    const id = randomUUID();
+    const state = await new Promise<unknown>((resolve) => {
+      const timer = setTimeout(() => {
+        pendingResponses.delete(id);
+        resolve(undefined);
+      }, 5000);
+      pendingResponses.set(id, (ev) => {
+        clearTimeout(timer);
+        resolve(ev.data);
+      });
+      write({ kind: "get_state", id });
+    });
+
+    return { alive: !exited, state };
+  }
+
+  async function waitForEnd(timeoutMs: number): Promise<BuilderEvent[]> {
+    const alreadySeen = sinceLastPrompt.findIndex((e) => e.kind === "agent_end");
+    if (alreadySeen !== -1) {
+      return sinceLastPrompt.slice(0, alreadySeen + 1);
+    }
+
+    return new Promise<BuilderEvent[]>((resolve, reject) => {
+      const proc = child;
+      if (!proc) {
+        reject(new Error("builder has not been started"));
+        return;
+      }
+
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new TimeoutError(timeoutMs));
+      }, timeoutMs);
+
+      const onExit = (code: number | null) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new ProcessExitedError(code));
+      };
+      proc.once("exit", onExit);
+
+      const interval = setInterval(() => {
+        const idx = sinceLastPrompt.findIndex((e) => e.kind === "agent_end");
+        if (idx !== -1 && !settled) {
+          settled = true;
+          cleanup();
+          resolve(sinceLastPrompt.slice(0, idx + 1));
+        }
+      }, 20);
+
+      function cleanup() {
+        clearTimeout(timer);
+        clearInterval(interval);
+        proc?.removeListener("exit", onExit);
+      }
+    });
+  }
+
+  async function kill(): Promise<void> {
+    rl?.close();
+    rl = null;
+    if (child && !exited) {
+      child.stdin.end();
+      child.kill();
+    }
+    child = null;
+    exited = null;
+    sinceLastPrompt = [];
+    pendingResponses.clear();
+  }
+
+  return { start, send, status, waitForEnd, kill };
+}

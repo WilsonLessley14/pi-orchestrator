@@ -1,0 +1,65 @@
+#!/usr/bin/env node
+// A stand-in for `pi --mode rpc` used by test/builder.test.ts. Speaks the
+// same strict-JSONL protocol as real pi over stdin/stdout. Its behavior is
+// chosen by the FAKE_PI_SCENARIO env var:
+//
+//   happy   — prompt -> agent_start, a tool call, agent_end. Repeats per prompt.
+//   hang    — prompt -> agent_start only, then never emits agent_end.
+//   crash   — prompt -> agent_start, then the process exits non-zero.
+//   respond — answers get_state with a response event carrying scripted data.
+//
+// Reads commands as JSONL from stdin (one JSON object per line, shape from
+// core/rpc.ts encodeCommand), writes events as JSONL to stdout.
+
+import { createInterface } from "node:readline";
+
+const scenario = process.env.FAKE_PI_SCENARIO ?? "happy";
+
+function emit(obj: unknown) {
+  process.stdout.write(JSON.stringify(obj) + "\n");
+}
+
+const rl = createInterface({ input: process.stdin, terminal: false });
+
+rl.on("line", (line) => {
+  if (line.trim() === "") return;
+  let cmd: Record<string, unknown>;
+  try {
+    cmd = JSON.parse(line);
+  } catch {
+    return;
+  }
+
+  const command = cmd.command;
+  const id = cmd.id;
+
+  if (command === "get_state") {
+    emit({ type: "response", id, command: "get_state", success: true, data: { turn: 1, contextPct: 12 } });
+    return;
+  }
+
+  if (command === "abort") {
+    emit({ type: "response", id, command: "abort", success: true });
+    return;
+  }
+
+  if (command === "prompt" || command === "steer") {
+    if (scenario === "hang") {
+      emit({ type: "agent_start" });
+      return; // never ends
+    }
+
+    if (scenario === "crash") {
+      emit({ type: "agent_start" });
+      process.exitCode = 1;
+      process.exit(1);
+    }
+
+    // happy / respond
+    emit({ type: "agent_start" });
+    emit({ type: "tool_execution_start", tool: "bash", args: { cmd: "echo hi" } });
+    emit({ type: "tool_execution_end", tool: "bash", isError: false });
+    emit({ type: "message_update", text: "done" });
+    emit({ type: "agent_end" });
+  }
+});

@@ -1,0 +1,116 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseEventLine, encodeCommand, splitLines } from "../src/core/rpc.ts";
+
+test("parses agent_start", () => {
+  const ev = parseEventLine('{"type":"agent_start"}');
+  assert.deepEqual(ev, { kind: "agent_start" });
+});
+
+test("parses agent_end without error", () => {
+  const ev = parseEventLine('{"type":"agent_end"}');
+  assert.deepEqual(ev, { kind: "agent_end", error: undefined });
+});
+
+test("parses agent_end with error", () => {
+  const ev = parseEventLine('{"type":"agent_end","error":"boom"}');
+  assert.deepEqual(ev, { kind: "agent_end", error: "boom" });
+});
+
+test("parses tool_execution_start with args", () => {
+  const ev = parseEventLine('{"type":"tool_execution_start","tool":"bash","args":{"cmd":"ls"}}');
+  assert.deepEqual(ev, { kind: "tool_execution_start", tool: "bash", args: { cmd: "ls" } });
+});
+
+test("parses tool_execution_end success and failure", () => {
+  const ok = parseEventLine('{"type":"tool_execution_end","tool":"bash","isError":false}');
+  assert.deepEqual(ok, { kind: "tool_execution_end", tool: "bash", isError: false });
+
+  const fail = parseEventLine('{"type":"tool_execution_end","tool":"bash","isError":true}');
+  assert.deepEqual(fail, { kind: "tool_execution_end", tool: "bash", isError: true });
+});
+
+test("parses message_update", () => {
+  const ev = parseEventLine('{"type":"message_update","text":"hello"}');
+  assert.deepEqual(ev, { kind: "message_update", text: "hello" });
+});
+
+test("parses extension_error", () => {
+  const ev = parseEventLine('{"type":"extension_error","message":"broken tool call"}');
+  assert.deepEqual(ev, { kind: "extension_error", message: "broken tool call" });
+});
+
+test("parses response with success and data", () => {
+  const ev = parseEventLine('{"type":"response","id":"abc","command":"get_state","success":true,"data":{"turn":3}}');
+  assert.deepEqual(ev, { kind: "response", id: "abc", command: "get_state", success: true, data: { turn: 3 } });
+});
+
+test("parses response failure without data", () => {
+  const ev = parseEventLine('{"type":"response","id":"abc","command":"prompt","success":false}');
+  assert.deepEqual(ev, { kind: "response", id: "abc", command: "prompt", success: false, data: undefined });
+});
+
+test("returns null for blank lines", () => {
+  assert.equal(parseEventLine(""), null);
+  assert.equal(parseEventLine("   "), null);
+});
+
+test("returns null for malformed JSON, never throws", () => {
+  assert.doesNotThrow(() => parseEventLine("{not json"));
+  assert.equal(parseEventLine("{not json"), null);
+});
+
+test("returns null for JSON that isn't an object", () => {
+  assert.equal(parseEventLine("42"), null);
+  assert.equal(parseEventLine('"a string"'), null);
+  assert.equal(parseEventLine("null"), null);
+  assert.equal(parseEventLine("[1,2,3]"), null);
+});
+
+test("returns null for unrecognized event types", () => {
+  assert.equal(parseEventLine('{"type":"something_new"}'), null);
+});
+
+test("returns null for missing type field", () => {
+  assert.equal(parseEventLine('{"foo":"bar"}'), null);
+});
+
+test("tolerates a trailing \\r on the line", () => {
+  const ev = parseEventLine('{"type":"agent_start"}\r');
+  assert.deepEqual(ev, { kind: "agent_start" });
+});
+
+test("encodeCommand: prompt", () => {
+  const line = encodeCommand({ kind: "prompt", id: "1", text: "do the thing" });
+  assert.deepEqual(JSON.parse(line), { command: "prompt", id: "1", text: "do the thing" });
+});
+
+test("encodeCommand: steer", () => {
+  const line = encodeCommand({ kind: "steer", id: "2", text: "actually do this instead" });
+  assert.deepEqual(JSON.parse(line), { command: "steer", id: "2", text: "actually do this instead" });
+});
+
+test("encodeCommand: abort", () => {
+  const line = encodeCommand({ kind: "abort", id: "3" });
+  assert.deepEqual(JSON.parse(line), { command: "abort", id: "3" });
+});
+
+test("encodeCommand: get_state", () => {
+  const line = encodeCommand({ kind: "get_state", id: "4" });
+  assert.deepEqual(JSON.parse(line), { command: "get_state", id: "4" });
+});
+
+test("encodeCommand output has no trailing newline", () => {
+  const line = encodeCommand({ kind: "abort", id: "5" });
+  assert.ok(!line.endsWith("\n"));
+});
+
+test("splitLines splits strictly on \\n and strips trailing \\r", () => {
+  const lines = splitLines('{"a":1}\r\n{"b":2}\n{"c":3}');
+  assert.deepEqual(lines, ['{"a":1}', '{"b":2}', '{"c":3}']);
+});
+
+test("splitLines does not split on other unicode separators", () => {
+  const lines = splitLines("line-with- -not-a-newline\nnext-line");
+  assert.deepEqual(lines, ["line-with- -not-a-newline", "next-line"]);
+});
