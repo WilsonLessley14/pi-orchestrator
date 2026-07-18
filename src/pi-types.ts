@@ -11,13 +11,15 @@ export interface ExtensionAPI {
   appendEntry(customType: string, data: unknown): void;
 }
 
-// A tool's execute() must return this shape — `content` is what the LLM
-// reads (and what pi's TUI renders), `details` carries structured data.
-// Throw from execute() to signal an error (pi sets isError and reports it).
+// A tool's execute() must return this shape (pi's AgentToolResult<T>,
+// packages/agent/src/types.ts) — `content` is what the LLM reads (and what
+// pi's TUI renders), `details` carries structured data and is REQUIRED.
+// There is NO isError field: throw from execute() to signal an error (pi
+// catches the throw and reports it to the model).
 export interface ToolResult {
   content: { type: "text"; text: string }[];
-  details?: Record<string, unknown>;
-  isError?: boolean;
+  details: Record<string, unknown>;
+  addedToolNames?: string[];
   terminate?: boolean;
 }
 
@@ -40,10 +42,16 @@ export interface CommandOptions {
   handler(args: string, ctx: ExtensionCommandContext): Promise<void>;
 }
 
+export interface WidgetOptions {
+  placement?: "aboveEditor" | "belowEditor";
+}
+
 export interface ExtensionContext {
   ui: {
     notify(message: string): void;
-    setWidget(lines: string[] | null): void;
+    // pi's real signature (extensions/types.ts): (key, content, options?).
+    // The key namespaces the widget; content is the lines (undefined clears).
+    setWidget(key: string, content: string[] | undefined, options?: WidgetOptions): void;
     setStatus(text: string | null): void;
   };
   cwd: string;
