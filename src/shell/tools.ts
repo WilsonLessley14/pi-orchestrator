@@ -15,7 +15,7 @@ import { parseSpec, type Spec, type Checkpoint } from "../core/spec.ts";
 import { transition, type RunState } from "../core/state.ts";
 import { decide, type FailureKind } from "../core/policy.ts";
 import { digest } from "../core/digest.ts";
-import { renderWidget, type CheckpointOutcome, type BuilderInfo } from "../core/render.ts";
+import { renderWidgetPanels, type CheckpointOutcome, type BuilderInfo } from "../core/render.ts";
 import { foldActivity, emptyActivity, type BuilderActivity } from "../core/activity.ts";
 import { createBuilder, ProcessExitedError, TimeoutError, type BuilderHandle } from "./builder.ts";
 import type { BuilderEvent } from "../core/rpc.ts";
@@ -64,15 +64,31 @@ export function registerAll(pi: ExtensionAPI): void {
     );
   }
 
-  async function refreshWidget(r: RunContext, ctx: ExtensionContext): Promise<void> {
-    const info: BuilderInfo = await builderInfo(r.builder);
-    // pi's setWidget signature is (key, lines, options?). The key namespaces
-    // this widget; passing only the lines (as we used to) is a no-op.
+  // Build the widget as a pi-tui Component so setWidget hands us the real
+  // terminal width in render() — needed to split the two half-width panels.
+  // The snapshot is captured now; render() only lays it out for the width.
+  function paintWidget(
+    ctx: ExtensionContext,
+    state: RunState,
+    spec: Spec,
+    outcomes: CheckpointOutcome[],
+    info: BuilderInfo,
+    activity: BuilderActivity,
+  ): void {
+    const atMs = Date.now();
     ctx.ui.setWidget(
       WIDGET_KEY,
-      renderWidget(r.state, r.spec.checkpoints, outcomesArray(r), info, Date.now(), r.activity),
-      { placement: "belowEditor" },
+      () => ({
+        render: (width: number) =>
+          renderWidgetPanels(state, spec.checkpoints, outcomes, info, atMs, width, activity),
+      }),
+      { placement: "aboveEditor" },
     );
+  }
+
+  async function refreshWidget(r: RunContext, ctx: ExtensionContext): Promise<void> {
+    const info: BuilderInfo = await builderInfo(r.builder);
+    paintWidget(ctx, r.state, r.spec, outcomesArray(r), info, r.activity);
   }
 
   async function builderInfo(builder: BuilderHandle): Promise<BuilderInfo> {
@@ -282,11 +298,7 @@ export function registerAll(pi: ExtensionAPI): void {
       // Live path has no fresh get_state; turn is filled by the transition-time
       // refreshWidget. Here we show liveness + the streaming activity.
       const info: BuilderInfo = { alive: true };
-      ctx.ui.setWidget(
-        WIDGET_KEY,
-        renderWidget(r.state, r.spec.checkpoints, outcomesArray(r), info, now, r.activity),
-        { placement: "belowEditor" },
-      );
+      paintWidget(ctx, r.state, r.spec, outcomesArray(r), info, r.activity);
     });
 
     await refreshWidget(run, ctx);

@@ -62,12 +62,23 @@ export interface WidgetOptions {
   placement?: "aboveEditor" | "belowEditor";
 }
 
+// Minimal pi-tui Component: render(width) -> lines. The render-function
+// overload of setWidget gives us the real terminal width, which we need to lay
+// out two half-width panels.
+export interface Component {
+  render(width: number): string[];
+  dispose?(): void;
+}
+export type WidgetComponentFactory = (tui: unknown, theme: unknown) => Component;
+
 export interface ExtensionContext {
   ui: {
     notify(message: string): void;
-    // pi's real signature (extensions/types.ts): (key, content, options?).
-    // The key namespaces the widget; content is the lines (undefined clears).
+    // pi's real signature (extensions/types.ts) has two overloads: a plain
+    // line array, or a factory that builds a Component (which receives the
+    // terminal width in render()).
     setWidget(key: string, content: string[] | undefined, options?: WidgetOptions): void;
+    setWidget(key: string, content: WidgetComponentFactory | undefined, options?: WidgetOptions): void;
     setStatus(text: string | null): void;
   };
   cwd: string;
