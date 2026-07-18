@@ -25,6 +25,9 @@ const WIDGET_KEY = "pi-orchestrator";
 // Don't repaint the widget more than this often while events stream — a busy
 // builder emits many deltas per second and we don't need every one on screen.
 const WIDGET_THROTTLE_MS = 250;
+// Warn once if the builder goes silent this long during a live turn (may be
+// stalled, or legitimately compacting).
+const STALL_WARN_MS = 5 * 60 * 1000; // 5 minutes
 
 // Build the tool-result shape pi requires: `text` is what the LLM reads and
 // what the TUI renders; `details` carries the structured payload. Returning a
@@ -295,10 +298,16 @@ export function registerAll(pi: ExtensionAPI): void {
       paintWidget(ctx, r.state, r.spec, outcomesArray(r), info, r.activity);
     };
 
-    // Heartbeat: repaint every second while the builder is running so the
-    // per-entry "(Ns)" ages actually tick — without this the widget only
-    // repaints when a new event arrives, freezing the age between events (the
-    // "0s never updates" bug). The interval runs only during a live turn.
+    // Stall watchdog: if the builder emits no events for STALL_WARN_MS during a
+    // live turn, warn once (the builder may be genuinely stuck — or just
+    // compacting, which is legitimately quiet). Re-arms when events resume, so
+    // a stall-then-recover doesn't spam and a later stall still warns.
+    let lastEventMs = Date.now();
+    let stallWarned = false;
+
+    // Heartbeat: every second while the builder is running, repaint the widget
+    // (so the per-entry "(Ns)" ages tick — without this the age froze between
+    // events, the "0s never updates" bug) and check the stall watchdog.
     let tick: ReturnType<typeof setInterval> | null = null;
     const stopTick = () => {
       if (tick) {
@@ -306,9 +315,20 @@ export function registerAll(pi: ExtensionAPI): void {
         tick = null;
       }
     };
+    const onTick = () => {
+      livePaint();
+      const silentMs = Date.now() - lastEventMs;
+      if (!stallWarned && silentMs >= STALL_WARN_MS) {
+        stallWarned = true;
+        const mins = Math.round(silentMs / 60000);
+        const msg = `pi-orchestrator: builder silent ${mins}m — it may be stalled or compacting. Consider builder_status, or builder_kill + builder_run to reset.`;
+        ctx.ui.notify(msg);
+        pi.appendEntry("pi-orchestrator-builder-stall", { silentMs, atMs: Date.now() });
+      }
+    };
     const startTick = () => {
       if (tick) return;
-      tick = setInterval(livePaint, 1000);
+      tick = setInterval(onTick, 1000);
       if (typeof tick.unref === "function") tick.unref(); // don't keep the process alive
     };
 
@@ -317,6 +337,8 @@ export function registerAll(pi: ExtensionAPI): void {
       if (!r) return;
       const now = Date.now();
       r.activity = foldActivity(r.activity, event, now);
+      lastEventMs = now;
+      stallWarned = false; // events flowing again — re-arm the watchdog
 
       // agent_settled (or a terminal agent_end) is the real end of the turn —
       // an agent_end with willRetry means pi auto-retries, so the tick keeps
