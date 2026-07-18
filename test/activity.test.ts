@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { emptyActivity, foldActivity, renderActivity } from "../src/core/activity.ts";
+import { emptyActivity, foldActivity, renderActivity, renderActivityFixed } from "../src/core/activity.ts";
 import type { BuilderEvent } from "../src/core/rpc.ts";
 
 test("emptyActivity starts with no history and empty text", () => {
@@ -111,6 +111,24 @@ test("lastInputTokens survives agent_start (context carries across turns)", () =
   a = foldActivity(a, { kind: "usage", inputTokens: 30000 }, 10);
   a = foldActivity(a, { kind: "agent_start" }, 20);
   assert.equal(a.lastInputTokens, 30000);
+});
+
+test("renderActivityFixed hides the thinking region when there's no thinking", () => {
+  let a = emptyActivity(0);
+  a = foldActivity(a, { kind: "tool_execution_start", tool: "read", args: { path: "a.rs" } }, 100);
+  const body = renderActivityFixed(a, 200, 8, 40);
+  assert.equal(body.length, 8); // fixed height
+  assert.ok(!body.some((l) => l.includes("thinking")), "no thinking divider when empty");
+});
+
+test("renderActivityFixed shows the thinking region + divider when thinking is present", () => {
+  let a = emptyActivity(0);
+  a = foldActivity(a, { kind: "tool_execution_start", tool: "read", args: { path: "a.rs" } }, 100);
+  a = foldActivity(a, { kind: "message_update", text: "", thinking: "let me wire the db module in" }, 200);
+  const body = renderActivityFixed(a, 200, 8, 40);
+  assert.equal(body.length, 8);
+  assert.ok(body.some((l) => l.includes("thinking")), "divider present");
+  assert.ok(body.some((l) => l.includes("wire the db module")), "thinking text shown");
 });
 
 test("foldActivity tolerates all event kinds", () => {

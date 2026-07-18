@@ -139,11 +139,15 @@ export function renderActivityFixed(
   contentWidth: number,
   thinkingLines = 4,
 ): string[] {
-  // Reserve the bottom region for thinking (+1 divider line). The rest is tools.
-  const think = Math.max(0, Math.min(thinkingLines, bodyHeight - 2));
+  // The thinking region (divider + N lines) only appears when there's thinking
+  // to show — otherwise the tool log gets the whole body. This keeps the panel
+  // from showing an empty "┄ thinking ┄" region for models that don't stream
+  // reasoning (thinking level off).
+  const thinkingText = activity.thinkingTail.trim();
+  const showThinking = thinkingText.length > 0;
+  const think = showThinking ? Math.max(0, Math.min(thinkingLines, bodyHeight - 2)) : 0;
   const toolRegion = Math.max(0, bodyHeight - think - (think > 0 ? 1 : 0));
 
-  // Tool log: newest entries, capped to the region height.
   const toolLines = activity.recent.slice(-toolRegion).map((e) => toolLine(e, nowMs));
   while (toolLines.length < toolRegion) toolLines.push("");
 
@@ -151,14 +155,12 @@ export function renderActivityFixed(
 
   if (think > 0) {
     out.push("  ┄ thinking ┄");
-    const t = activity.thinkingTail.trim();
-    const wrapped = t ? wrap(t, contentWidth - 2).slice(-think) : [];
+    const wrapped = wrap(thinkingText, contentWidth - 2).slice(-think);
     for (let i = 0; i < think; i++) {
       out.push(wrapped[i] !== undefined ? `  ${wrapped[i]}` : "");
     }
   }
 
-  // Exactly bodyHeight lines.
   return out.slice(0, bodyHeight);
 }
 
