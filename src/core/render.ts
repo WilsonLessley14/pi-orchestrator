@@ -50,12 +50,15 @@ function stateLabel(state: RunState): string {
   }
 }
 
-// The checkpoint list — the body of the "status" panel.
+// The checkpoint list — the body of the "orchestrator" panel. orchestratorPct
+// is the orchestrator's own context usage (from pi's getContextUsage), shown as
+// a footer line when known.
 function statusBody(
   state: RunState,
   checkpoints: Checkpoint[],
   outcomes: CheckpointOutcome[],
   nowMs: number,
+  orchestratorPct?: number,
 ): string[] {
   const outcomeById = new Map(outcomes.map((o) => [o.id, o]));
   const lines: string[] = [];
@@ -76,6 +79,10 @@ function statusBody(
     }
 
     lines.push(detail ? `${marker} ${cp.id}  ${detail}` : `${marker} ${cp.id}`);
+  }
+
+  if (orchestratorPct !== undefined) {
+    lines.push(`ctx ${orchestratorPct}%`);
   }
   return lines;
 }
@@ -121,13 +128,14 @@ export function renderWidgetPanels(
   nowMs: number,
   width: number,
   activity?: BuilderActivity,
+  orchestratorPct?: number,
 ): string[] {
   // Titles are plain text; renderPanel colors the whole border + title with
   // the panel color, so wrapping them in fg() here would double-escape.
   const status: Panel = {
     title: "orchestrator",
     color: LILAC,
-    body: statusBody(state, checkpoints, outcomes, nowMs),
+    body: statusBody(state, checkpoints, outcomes, nowMs, orchestratorPct),
   };
   const logs: Panel = {
     title: "builder",

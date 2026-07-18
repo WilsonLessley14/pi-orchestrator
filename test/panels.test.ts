@@ -91,6 +91,18 @@ test("layoutPanels goes side-by-side when wide, stacked when narrow", () => {
   assert.ok(!narrow.some((l) => /status/.test(l) && /builder/.test(l)));
 });
 
+test("both context percentages render (orchestrator in status, builder in logs)", async () => {
+  const { renderWidgetPanels } = await import("../src/core/render.ts");
+  const checkpoints = [{ id: "core", goal: "", requirements: "", validation: [] }];
+  const outcomes = [{ id: "core", status: "active" as const, attempts: 1 }];
+  const state = { kind: "builder_running" as const, checkpointId: "core", attempt: 1, startedAtMs: 0 };
+  const builder = { alive: true, turn: 3, contextPct: 47 };
+  const lines = renderWidgetPanels(state, checkpoints, outcomes, builder, 1000, 120, undefined, 34);
+  const flat = lines.join("\n");
+  assert.match(flat, /ctx 34%/); // orchestrator
+  assert.match(flat, /ctx 47%/); // builder
+});
+
 test("no rendered line exceeds the requested total width", () => {
   for (const width of [60, 80, 110, 140]) {
     const rows = layoutPanels(status, logs, width);

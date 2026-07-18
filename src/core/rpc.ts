@@ -30,6 +30,10 @@ export type BuilderEvent =
   | { kind: "tool_execution_start"; tool: string; args?: unknown }
   | { kind: "tool_execution_end"; tool: string; isError: boolean; result?: unknown }
   | { kind: "message_update"; text: string }
+  // message_end carries the completed assistant message with its token usage.
+  // inputTokens (usage.input) is the builder's current context occupancy — we
+  // divide it by the model's contextWindow for the "ctx %" in the widget.
+  | { kind: "usage"; inputTokens: number }
   | { kind: "extension_error"; message: string }
   | { kind: "response"; id: string; command: string; success: boolean; data?: unknown };
 
@@ -146,6 +150,17 @@ function tryAgentSessionEvent(rec: Record<string, unknown>, type: string): Build
       const ame = e.assistantMessageEvent;
       const text = ame?.type === "text_delta" && typeof ame.delta === "string" ? ame.delta : "";
       return { kind: "message_update", text };
+    }
+
+    case "message_end": {
+      if (e.type !== "message_end") return null;
+      // The completed assistant message carries usage. usage.input is the
+      // current context size the model saw this turn. AgentMessage is a union;
+      // only the assistant variant has usage, so guard the shape.
+      const msg = e.message as { usage?: { input?: unknown } } | undefined;
+      const input = msg?.usage?.input;
+      if (typeof input !== "number") return null;
+      return { kind: "usage", inputTokens: input };
     }
 
     default:

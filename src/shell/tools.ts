@@ -46,6 +46,10 @@ interface RunContext {
   // result tells the orchestrator the turn was interrupted, not that the
   // builder finished. Cleared when a new tranche starts.
   interrupted: boolean;
+  // Builder model's context window, cached from get_state (it doesn't change
+  // during a run). Lets the fast live-paint path compute ctx % without an async
+  // get_state on every event.
+  builderContextWindow?: number;
 }
 
 export function registerAll(pi: ExtensionAPI): void {
@@ -129,11 +133,14 @@ export function registerAll(pi: ExtensionAPI): void {
     activity: BuilderActivity,
   ): void {
     const atMs = Date.now();
+    // Orchestrator's own context %: pi computes it for us (null right after a
+    // compaction, before the next response).
+    const orchPct = ctx.getContextUsage?.()?.percent ?? undefined;
     ctx.ui.setWidget(
       WIDGET_KEY,
       () => ({
         render: (width: number) =>
-          renderWidgetPanels(state, spec.checkpoints, outcomes, info, atMs, width, activity),
+          renderWidgetPanels(state, spec.checkpoints, outcomes, info, atMs, width, activity, orchPct ?? undefined),
         // pi's Component requires invalidate() — called on theme change / forced
         // re-render. Our render is stateless (recomputed from the snapshot each
         // call), so there's no cache to drop; a no-op satisfies the contract.
@@ -145,17 +152,32 @@ export function registerAll(pi: ExtensionAPI): void {
   }
 
   async function refreshWidget(r: RunContext, ctx: ExtensionContext): Promise<void> {
-    const info: BuilderInfo = await builderInfo(r.builder);
+    const info: BuilderInfo = await builderInfo(r);
     paintWidget(ctx, r.state, r.spec, outcomesArray(r), info, r.activity);
   }
 
-  async function builderInfo(builder: BuilderHandle): Promise<BuilderInfo> {
-    const s = await builder.status();
+  // Builder ctx %: last message's input tokens (usage.input, tracked in
+  // activity from message_end) / model contextWindow — the true CURRENT
+  // occupancy, which stays correct across compaction (a cumulative token total
+  // would not). Undefined until we know both numbers.
+  function computeBuilderPct(activity: BuilderActivity, window: number | undefined): number | undefined {
+    const input = activity.lastInputTokens;
+    if (typeof window !== "number" || window <= 0 || typeof input !== "number") return undefined;
+    return Math.round((input / window) * 100);
+  }
+
+  async function builderInfo(r: RunContext): Promise<BuilderInfo> {
+    const s = await r.builder.status();
     if (!s.alive) return { alive: false };
-    // pi get_state data: messageCount is the closest thing to a turn count;
-    // there is no ready-made context-used %, so leave contextPct undefined.
-    const data = s.state as { messageCount?: number } | undefined;
-    return { alive: true, turn: data?.messageCount };
+    const data = s.state as { messageCount?: number; model?: { contextWindow?: number } } | undefined;
+    // Cache the window (stable during a run) so the fast live-paint path can
+    // compute ctx % without an async get_state per event.
+    if (typeof data?.model?.contextWindow === "number") r.builderContextWindow = data.model.contextWindow;
+    return {
+      alive: true,
+      turn: data?.messageCount,
+      contextPct: computeBuilderPct(r.activity, r.builderContextWindow),
+    };
   }
 
   function setOutcome(r: RunContext, id: string, status: CheckpointOutcome["status"], attempts: number): void {
@@ -297,7 +319,7 @@ export function registerAll(pi: ExtensionAPI): void {
     description: "Report whether the builder is alive, its current turn, and context usage.",
     parameters: { type: "object", properties: {} },
     async execute(_toolCallId, _params, _signal, _onUpdate, _ctx) {
-      const info = run ? await builderInfo(run.builder) : { alive: false };
+      const info = run ? await builderInfo(run) : { alive: false };
       const text = info.alive
         ? `Builder alive${info.turn !== undefined ? `, turn ${info.turn}` : ""}${info.contextPct !== undefined ? `, ctx ${info.contextPct}%` : ""}.`
         : "Builder not running.";
@@ -362,7 +384,9 @@ export function registerAll(pi: ExtensionAPI): void {
     const livePaint = () => {
       const r = run;
       if (!r) return;
-      const info: BuilderInfo = { alive: true };
+      // Fast path: no async get_state. ctx % uses the cached window (populated
+      // by the transition-time refreshWidget's builderInfo).
+      const info: BuilderInfo = { alive: true, contextPct: computeBuilderPct(r.activity, r.builderContextWindow) };
       paintWidget(ctx, r.state, r.spec, outcomesArray(r), info, r.activity);
     };
 

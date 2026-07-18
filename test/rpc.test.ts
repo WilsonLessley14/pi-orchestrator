@@ -22,6 +22,17 @@ test("parses agent_settled (the definitive turn-end signal)", () => {
   assert.deepEqual(ev, { kind: "agent_settled" });
 });
 
+test("message_end yields a usage event with the message's input tokens", () => {
+  const line = '{"type":"message_end","message":{"role":"assistant","usage":{"input":30140,"output":512,"total":30652}}}';
+  const ev = parseEventLine(line);
+  assert.deepEqual(ev, { kind: "usage", inputTokens: 30140 });
+});
+
+test("message_end without usage.input is ignored (returns null)", () => {
+  assert.equal(parseEventLine('{"type":"message_end","message":{"role":"user"}}'), null);
+  assert.equal(parseEventLine('{"type":"message_end","message":{"role":"assistant","usage":{}}}'), null);
+});
+
 test("parses tool_execution_start with args (wire field is toolName)", () => {
   const ev = parseEventLine('{"type":"tool_execution_start","toolCallId":"t1","toolName":"bash","args":{"cmd":"ls"}}');
   assert.deepEqual(ev, { kind: "tool_execution_start", tool: "bash", args: { cmd: "ls" } });
