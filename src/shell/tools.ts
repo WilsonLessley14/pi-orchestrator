@@ -16,7 +16,7 @@ import { transition, type RunState } from "../core/state.ts";
 import { decide, type FailureKind } from "../core/policy.ts";
 import { digest } from "../core/digest.ts";
 import { renderWidgetPanels, type CheckpointOutcome, type BuilderInfo } from "../core/render.ts";
-import { foldActivity, emptyActivity, type BuilderActivity } from "../core/activity.ts";
+import { foldActivity, emptyActivity, renderActivity, type BuilderActivity } from "../core/activity.ts";
 import { createBuilder, ProcessExitedError, TimeoutError, type BuilderHandle } from "./builder.ts";
 import type { BuilderEvent } from "../core/rpc.ts";
 
@@ -42,6 +42,10 @@ interface RunContext {
   outcomes: Map<string, CheckpointOutcome>;
   builder: BuilderHandle;
   activity: BuilderActivity;
+  // Set when a human runs /inspect (or f9) so the next builder_run/message
+  // result tells the orchestrator the turn was interrupted, not that the
+  // builder finished. Cleared when a new tranche starts.
+  interrupted: boolean;
 }
 
 export function registerAll(pi: ExtensionAPI): void {
@@ -66,6 +70,52 @@ export function registerAll(pi: ExtensionAPI): void {
       (c) => r.outcomes.get(c.id) ?? { id: c.id, status: "pending" as const, attempts: 0 },
     );
   }
+
+  // Read-and-clear the human-interrupt flag: true exactly once after /inspect
+  // fired, so the builder_run/message that unblocked can report it.
+  function takeInterrupted(r: RunContext): boolean {
+    if (!r.interrupted) return false;
+    r.interrupted = false;
+    return true;
+  }
+
+  // Human "pause & inspect": the orchestrator is blocked inside builder_run
+  // while the builder churns (e.g. a runaway edit loop). pi still processes
+  // input during tool execution (verified), so /inspect and the f9 shortcut
+  // can fire. This aborts the builder's current turn — which unblocks the
+  // waiting builder_run so the orchestrator regains control and can remediate —
+  // and shows what the builder was last doing.
+  async function inspectBuilder(notify: (msg: string) => void): Promise<void> {
+    if (!run) {
+      notify("pi-orchestrator: no active run to inspect.");
+      return;
+    }
+    const before = renderActivity(run.activity, Date.now());
+    await run.builder.interrupt();
+    run.interrupted = true;
+    const lines = [
+      "pi-orchestrator: builder interrupted by /inspect — control returns to the orchestrator.",
+      ...(before.length ? ["Last builder activity:", ...before] : ["(no builder activity recorded yet)"]),
+    ];
+    notify(lines.join("\n"));
+    pi.appendEntry("pi-orchestrator-inspect", { atMs: Date.now(), activity: run.activity });
+  }
+
+  pi.registerCommand("inspect", {
+    description: "Pause the running builder and show what it's doing — control returns to the orchestrator to remediate.",
+    async handler(_args: string, ctx: ExtensionCommandContext) {
+      await inspectBuilder((m) => ctx.ui.notify(m));
+    },
+  });
+
+  // f9: keyboard backup for /inspect (function keys can be fiddly on macOS, so
+  // the slash command is the primary path).
+  pi.registerShortcut("f9", {
+    description: "Pause & inspect the running builder (same as /inspect).",
+    async handler(ctx: ExtensionContext) {
+      await inspectBuilder((m) => ctx.ui.notify(m));
+    },
+  });
 
   // Build the widget as a pi-tui Component so setWidget hands us the real
   // terminal width in render() — needed to split the two half-width panels.
@@ -202,6 +252,12 @@ export function registerAll(pi: ExtensionAPI): void {
       const result = await runCheckpoint(run, checkpoint, task, ctx);
       run.state = transition(run.state, { kind: "builder_claimed_done" });
       await refreshWidget(run, ctx);
+      if (takeInterrupted(run)) {
+        return toolResult(
+          `Builder for checkpoint "${checkpoint.id}" was INTERRUPTED by a human (/inspect) — it did not finish on its own, and may have been stuck (e.g. a repeated tool loop). Review the activity below, then decide: send a corrective builder_message, or builder_kill + builder_run to restart the checkpoint fresh.\n\n${result.digestText}`,
+          { checkpointId: checkpoint.id, interrupted: true, digest: result.digestText },
+        );
+      }
       return toolResult(
         `Builder finished checkpoint "${checkpoint.id}". Now run its validation commands to accept or remediate.\n\n${result.digestText}`,
         { checkpointId: checkpoint.id, digest: result.digestText },
@@ -225,6 +281,12 @@ export function registerAll(pi: ExtensionAPI): void {
       const events = await run.builder.waitForEnd(BUILDER_TIMEOUT_MS);
       await refreshWidget(run, ctx);
       const d = digest(events);
+      if (takeInterrupted(run)) {
+        return toolResult(
+          `Builder was INTERRUPTED by a human (/inspect) mid-response — it did not finish. Review the activity below and decide how to proceed.\n\n${d}`,
+          { interrupted: true, digest: d },
+        );
+      }
       return toolResult(`Builder responded. Re-run validation.\n\n${d}`, { digest: d });
     },
   });
@@ -289,6 +351,7 @@ export function registerAll(pi: ExtensionAPI): void {
       outcomes: new Map(),
       builder,
       activity: emptyActivity(Date.now()),
+      interrupted: false,
     };
 
     // Live builder view: fold each streamed event into the activity snapshot

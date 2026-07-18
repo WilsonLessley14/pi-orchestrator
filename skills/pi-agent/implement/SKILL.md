@@ -52,6 +52,23 @@ tool** — the extension does not run them for you; validating is your job.
 (There is also a `/spec-check` slash command, but that is for a *human* to
 pre-validate a spec interactively — you cannot call it. Use `spec_load`.)
 
+### When a builder_run comes back "INTERRUPTED by a human"
+
+While you are blocked in `builder_run`, the human can hit `/inspect` (or f9) to
+pause a builder that appears stuck (e.g. it's repeating the same edit over and
+over). When they do, `builder_run` / `builder_message` returns early with a
+result that says **INTERRUPTED by a human** and `interrupted: true`. This is NOT
+a normal completion — the builder did not finish and the checkpoint is not done.
+
+When you see it:
+- **Do not** treat the checkpoint as complete or run validation as if it passed.
+- Read the "Last builder activity" in the result — it usually shows what the
+  builder was looping on (a specific file / tool).
+- Decide, based on that: either send a precise `builder_message` correcting the
+  specific problem (if the session looks salvageable), or `builder_kill` then
+  `builder_run` to restart the checkpoint from a clean builder (if it was
+  badly wedged). A tight repeated-edit loop usually warrants a fresh start.
+
 ## The loop
 
 1. **Load.** Call `spec_load(path)`. If it returns violations, stop and report
