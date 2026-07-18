@@ -19,11 +19,12 @@ import { createBuilder, ProcessExitedError, TimeoutError, type BuilderHandle } f
 import type { BuilderEvent } from "../core/rpc.ts";
 
 const BUILDER_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes per tranche
+const WIDGET_KEY = "pi-orchestrator";
 
 // Build the tool-result shape pi requires: `text` is what the LLM reads and
 // what the TUI renders; `details` carries the structured payload. Returning a
 // bare object instead crashes pi's result renderer.
-function toolResult(text: string, details?: Record<string, unknown>): ToolResult {
+function toolResult(text: string, details: Record<string, unknown> = {}): ToolResult {
   return { content: [{ type: "text", text }], details };
 }
 
@@ -45,7 +46,13 @@ export function registerAll(pi: ExtensionAPI): void {
 
   async function refreshWidget(r: RunContext, ctx: ExtensionContext): Promise<void> {
     const info: BuilderInfo = await builderInfo(r.builder);
-    ctx.ui.setWidget(renderWidget(r.state, r.spec.checkpoints, outcomesArray(r), info, Date.now()));
+    // pi's setWidget signature is (key, lines, options?). The key namespaces
+    // this widget; passing only the lines (as we used to) is a no-op.
+    ctx.ui.setWidget(
+      WIDGET_KEY,
+      renderWidget(r.state, r.spec.checkpoints, outcomesArray(r), info, Date.now()),
+      { placement: "belowEditor" },
+    );
   }
 
   async function builderInfo(builder: BuilderHandle): Promise<BuilderInfo> {
