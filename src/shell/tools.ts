@@ -16,8 +16,9 @@ import { transition, type RunState } from "../core/state.ts";
 import { decide, type FailureKind } from "../core/policy.ts";
 import { digest } from "../core/digest.ts";
 import { renderWidgetPanels, type CheckpointOutcome, type BuilderInfo } from "../core/render.ts";
-import { foldActivity, emptyActivity, renderActivity, type BuilderActivity } from "../core/activity.ts";
-import { createBuilder, ProcessExitedError, TimeoutError, type BuilderHandle } from "./builder.ts";
+import { foldActivity, renderActivity, type BuilderActivity } from "../core/activity.ts";
+import { createBuilder, ProcessExitedError, TimeoutError } from "./builder.ts";
+import { makeSlot, type AgentSlot, type AgentRole } from "./agent-slot.ts";
 import type { BuilderEvent } from "../core/rpc.ts";
 
 const BUILDER_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes per tranche
@@ -40,16 +41,26 @@ interface RunContext {
   spec: Spec;
   state: RunState;
   outcomes: Map<string, CheckpointOutcome>;
-  builder: BuilderHandle;
-  activity: BuilderActivity;
-  // Set when a human runs /inspect (or f9) so the next builder_run/message
-  // result tells the orchestrator the turn was interrupted, not that the
-  // builder finished. Cleared when a new tranche starts.
-  interrupted: boolean;
-  // Builder model's context window, cached from get_state (it doesn't change
-  // during a run). Lets the fast live-paint path compute ctx % without an async
-  // get_state on every event.
-  builderContextWindow?: number;
+  // Supervised agents keyed by role (builder today; reviewer slots in later).
+  // Each AgentSlot bundles its handle + live activity + context window +
+  // interrupt flag, so the widget, /inspect, and telemetry are agent-uniform.
+  agents: Map<AgentRole, AgentSlot>;
+  // Which agent is currently executing a *_run (and therefore the one the
+  // widget highlights and /inspect targets). null between runs (orchestrator's
+  // turn). Exactly one agent runs at a time — they time-share the model.
+  activeRole: AgentRole | null;
+}
+
+// The builder slot always exists (created at load). Helper to fetch it.
+function builderSlot(r: RunContext): AgentSlot {
+  const s = r.agents.get("builder");
+  if (!s) throw new Error("builder slot missing — spec not loaded");
+  return s;
+}
+
+// The currently-active agent slot, if any (the one blocking the orchestrator).
+function activeSlot(r: RunContext): AgentSlot | null {
+  return r.activeRole ? (r.agents.get(r.activeRole) ?? null) : null;
 }
 
 export function registerAll(pi: ExtensionAPI): void {
@@ -75,72 +86,74 @@ export function registerAll(pi: ExtensionAPI): void {
     );
   }
 
-  // Read-and-clear the human-interrupt flag: true exactly once after /inspect
-  // fired, so the builder_run/message that unblocked can report it.
-  function takeInterrupted(r: RunContext): boolean {
-    if (!r.interrupted) return false;
-    r.interrupted = false;
+  // Read-and-clear a slot's human-interrupt flag: true exactly once after
+  // /inspect fired on it, so the *_run/message that unblocked can report it.
+  function takeInterrupted(slot: AgentSlot): boolean {
+    if (!slot.interrupted) return false;
+    slot.interrupted = false;
     return true;
   }
 
-  // Human "pause & inspect": the orchestrator is blocked inside builder_run
-  // while the builder churns (e.g. a runaway edit loop). pi still processes
-  // input during tool execution (verified), so /inspect and the f9 shortcut
-  // can fire. This aborts the builder's current turn — which unblocks the
-  // waiting builder_run so the orchestrator regains control and can remediate —
-  // and shows what the builder was last doing.
-  async function inspectBuilder(notify: (msg: string) => void): Promise<void> {
-    if (!run) {
-      notify("pi-orchestrator: no active run to inspect.");
+  // Human "pause & inspect": the orchestrator is blocked inside a *_run while an
+  // agent churns (e.g. a runaway edit loop). pi still processes input during
+  // tool execution (verified), so /inspect and f9 can fire. This aborts the
+  // CURRENTLY ACTIVE agent's turn — builder or reviewer — which unblocks the
+  // waiting *_run so the orchestrator regains control, and shows what that
+  // agent was last doing. Generic over which agent is running.
+  async function inspectActiveAgent(notify: (msg: string) => void): Promise<void> {
+    const r = run;
+    const slot = r ? activeSlot(r) : null;
+    if (!r || !slot) {
+      notify("pi-orchestrator: no agent is currently running to inspect.");
       return;
     }
-    const before = renderActivity(run.activity, Date.now());
-    await run.builder.interrupt();
-    run.interrupted = true;
+    const before = renderActivity(slot.activity, Date.now());
+    await slot.handle.interrupt();
+    slot.interrupted = true;
     const lines = [
-      "pi-orchestrator: builder interrupted by /inspect — control returns to the orchestrator.",
-      ...(before.length ? ["Last builder activity:", ...before] : ["(no builder activity recorded yet)"]),
+      `pi-orchestrator: ${slot.role} interrupted by /inspect — control returns to the orchestrator.`,
+      ...(before.length ? [`Last ${slot.role} activity:`, ...before] : [`(no ${slot.role} activity recorded yet)`]),
     ];
     notify(lines.join("\n"));
-    pi.appendEntry("pi-orchestrator-inspect", { atMs: Date.now(), activity: run.activity });
+    pi.appendEntry("pi-orchestrator-inspect", { atMs: Date.now(), role: slot.role, activity: slot.activity });
   }
 
   pi.registerCommand("inspect", {
-    description: "Pause the running builder and show what it's doing — control returns to the orchestrator to remediate.",
+    description: "Pause the running agent (builder or reviewer) and show what it's doing — control returns to the orchestrator.",
     async handler(_args: string, ctx: ExtensionCommandContext) {
-      await inspectBuilder((m) => ctx.ui.notify(m));
+      await inspectActiveAgent((m) => ctx.ui.notify(m));
     },
   });
 
   // f9: keyboard backup for /inspect (function keys can be fiddly on macOS, so
   // the slash command is the primary path).
   pi.registerShortcut("f9", {
-    description: "Pause & inspect the running builder (same as /inspect).",
+    description: "Pause & inspect the running agent (same as /inspect).",
     async handler(ctx: ExtensionContext) {
-      await inspectBuilder((m) => ctx.ui.notify(m));
+      await inspectActiveAgent((m) => ctx.ui.notify(m));
     },
   });
 
   // Build the widget as a pi-tui Component so setWidget hands us the real
   // terminal width in render() — needed to split the two half-width panels.
   // The snapshot is captured now; render() only lays it out for the width.
-  function paintWidget(
-    ctx: ExtensionContext,
-    state: RunState,
-    spec: Spec,
-    outcomes: CheckpointOutcome[],
-    info: BuilderInfo,
-    activity: BuilderActivity,
-  ): void {
+  // NOTE: renders orchestrator + builder panels today. When the reviewer slots
+  // in, this becomes an N-panel render driven by r.agents + r.activeRole (for
+  // active/dimmed emphasis); the per-agent data already lives on the slots.
+  function paintWidget(ctx: ExtensionContext, r: RunContext, builderInfoSnapshot: BuilderInfo): void {
     const atMs = Date.now();
+    const activity = builderSlot(r).activity;
     // Orchestrator's own context %: pi computes it for us (null right after a
     // compaction, before the next response).
     const orchPct = ctx.getContextUsage?.()?.percent ?? undefined;
+    const state = r.state;
+    const checkpoints = r.spec.checkpoints;
+    const outcomes = outcomesArray(r);
     ctx.ui.setWidget(
       WIDGET_KEY,
       () => ({
         render: (width: number) =>
-          renderWidgetPanels(state, spec.checkpoints, outcomes, info, atMs, width, activity, orchPct ?? undefined),
+          renderWidgetPanels(state, checkpoints, outcomes, builderInfoSnapshot, atMs, width, activity, orchPct ?? undefined),
         // pi's Component requires invalidate() — called on theme change / forced
         // re-render. Our render is stateless (recomputed from the snapshot each
         // call), so there's no cache to drop; a no-op satisfies the contract.
@@ -152,31 +165,32 @@ export function registerAll(pi: ExtensionAPI): void {
   }
 
   async function refreshWidget(r: RunContext, ctx: ExtensionContext): Promise<void> {
-    const info: BuilderInfo = await builderInfo(r);
-    paintWidget(ctx, r.state, r.spec, outcomesArray(r), info, r.activity);
+    const info: BuilderInfo = await slotInfo(builderSlot(r));
+    paintWidget(ctx, r, info);
   }
 
-  // Builder ctx %: last message's input tokens (usage.input, tracked in
-  // activity from message_end) / model contextWindow — the true CURRENT
-  // occupancy, which stays correct across compaction (a cumulative token total
-  // would not). Undefined until we know both numbers.
-  function computeBuilderPct(activity: BuilderActivity, window: number | undefined): number | undefined {
+  // Agent ctx %: last message's input tokens (usage.input, tracked in activity
+  // from message_end) / model contextWindow — the true CURRENT occupancy, which
+  // stays correct across compaction (a cumulative token total would not).
+  // Undefined until we know both numbers.
+  function computePct(activity: BuilderActivity, window: number | undefined): number | undefined {
     const input = activity.lastInputTokens;
     if (typeof window !== "number" || window <= 0 || typeof input !== "number") return undefined;
     return Math.round((input / window) * 100);
   }
 
-  async function builderInfo(r: RunContext): Promise<BuilderInfo> {
-    const s = await r.builder.status();
+  // Liveness + turn + ctx % for one agent slot (async: queries get_state).
+  async function slotInfo(slot: AgentSlot): Promise<BuilderInfo> {
+    const s = await slot.handle.status();
     if (!s.alive) return { alive: false };
     const data = s.state as { messageCount?: number; model?: { contextWindow?: number } } | undefined;
     // Cache the window (stable during a run) so the fast live-paint path can
     // compute ctx % without an async get_state per event.
-    if (typeof data?.model?.contextWindow === "number") r.builderContextWindow = data.model.contextWindow;
+    if (typeof data?.model?.contextWindow === "number") slot.contextWindow = data.model.contextWindow;
     return {
       alive: true,
       turn: data?.messageCount,
-      contextPct: computeBuilderPct(r.activity, r.builderContextWindow),
+      contextPct: computePct(slot.activity, slot.contextWindow),
     };
   }
 
@@ -191,8 +205,13 @@ export function registerAll(pi: ExtensionAPI): void {
     return "tool_error";
   }
 
-  async function runCheckpoint(
+  // Run one agent (slot) through a task with the retry/respawn policy. Agent-
+  // generic — the reviewer will drive this the same way the builder does. The
+  // caller sets r.activeRole around the call so the widget/inspect know who's
+  // live.
+  async function runAgentTask(
     r: RunContext,
+    slot: AgentSlot,
     checkpoint: Checkpoint,
     task: string,
     ctx: ExtensionContext,
@@ -203,18 +222,16 @@ export function registerAll(pi: ExtensionAPI): void {
       await refreshWidget(r, ctx);
       try {
         if (attempt === 1) {
-          // Fresh builder per phase: each checkpoint starts from a clean
-          // session with NO context carried over from prior checkpoints. This
-          // is the whole point of the orchestrator/builder split — the builder
-          // stays cheap and on-task instead of dragging every prior tranche's
-          // transcript forward. Remediation *within* a phase (attempt > 1) uses
-          // send(), which keeps the builder's context so it can fix its work.
-          await r.builder.freshSession();
-          await r.builder.start(task);
+          // Fresh session per phase: each checkpoint starts clean, with NO
+          // context carried from prior checkpoints — the whole point of the
+          // split (the agent stays cheap and on-task). Remediation within a
+          // phase (attempt > 1) uses send(), keeping context to fix its work.
+          await slot.handle.freshSession();
+          await slot.handle.start(task);
         } else {
-          await r.builder.send(task);
+          await slot.handle.send(task);
         }
-        const events = await r.builder.waitForEnd(BUILDER_TIMEOUT_MS);
+        const events = await slot.handle.waitForEnd(BUILDER_TIMEOUT_MS);
         return { digestText: digest(events), events };
       } catch (err) {
         const kind = classifyFailure(err);
@@ -225,7 +242,7 @@ export function registerAll(pi: ExtensionAPI): void {
           continue;
         }
         if (decision.kind === "respawn") {
-          await r.builder.kill();
+          await slot.handle.kill();
           attempt += 1;
           continue;
         }
@@ -271,10 +288,17 @@ export function registerAll(pi: ExtensionAPI): void {
       const contextNote = p.context_files?.length ? `\n\nRelevant files: ${p.context_files.join(", ")}` : "";
       const task = `Goal: ${checkpoint.goal}\n\nRequirements:\n${checkpoint.requirements}${contextNote}`;
 
-      const result = await runCheckpoint(run, checkpoint, task, ctx);
+      const slot = builderSlot(run);
+      run.activeRole = "builder"; // widget highlights builder; /inspect targets it
+      let result;
+      try {
+        result = await runAgentTask(run, slot, checkpoint, task, ctx);
+      } finally {
+        run.activeRole = null;
+      }
       run.state = transition(run.state, { kind: "builder_claimed_done" });
       await refreshWidget(run, ctx);
-      if (takeInterrupted(run)) {
+      if (takeInterrupted(slot)) {
         return toolResult(
           `Builder for checkpoint "${checkpoint.id}" was INTERRUPTED by a human (/inspect) — it did not finish on its own, and may have been stuck (e.g. a repeated tool loop). Review the activity below, then decide: send a corrective builder_message, or builder_kill + builder_run to restart the checkpoint fresh.\n\n${result.digestText}`,
           { checkpointId: checkpoint.id, interrupted: true, digest: result.digestText },
@@ -299,11 +323,18 @@ export function registerAll(pi: ExtensionAPI): void {
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       if (!run) throw new Error("no active run");
       const p = params as { text: string };
-      await run.builder.send(p.text);
-      const events = await run.builder.waitForEnd(BUILDER_TIMEOUT_MS);
+      const slot = builderSlot(run);
+      run.activeRole = "builder";
+      let events;
+      try {
+        await slot.handle.send(p.text);
+        events = await slot.handle.waitForEnd(BUILDER_TIMEOUT_MS);
+      } finally {
+        run.activeRole = null;
+      }
       await refreshWidget(run, ctx);
       const d = digest(events);
-      if (takeInterrupted(run)) {
+      if (takeInterrupted(slot)) {
         return toolResult(
           `Builder was INTERRUPTED by a human (/inspect) mid-response — it did not finish. Review the activity below and decide how to proceed.\n\n${d}`,
           { interrupted: true, digest: d },
@@ -319,7 +350,7 @@ export function registerAll(pi: ExtensionAPI): void {
     description: "Report whether the builder is alive, its current turn, and context usage.",
     parameters: { type: "object", properties: {} },
     async execute(_toolCallId, _params, _signal, _onUpdate, _ctx) {
-      const info = run ? await builderInfo(run) : { alive: false };
+      const info = run ? await slotInfo(builderSlot(run)) : { alive: false };
       const text = info.alive
         ? `Builder alive${info.turn !== undefined ? `, turn ${info.turn}` : ""}${info.contextPct !== undefined ? `, ctx ${info.contextPct}%` : ""}.`
         : "Builder not running.";
@@ -334,7 +365,7 @@ export function registerAll(pi: ExtensionAPI): void {
     parameters: { type: "object", properties: {} },
     async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
       if (!run) return toolResult("No active run; nothing to kill.");
-      await run.builder.kill();
+      await builderSlot(run).handle.kill();
       await refreshWidget(run, ctx);
       return toolResult("Builder killed. The next builder_run starts a fresh session.");
     },
@@ -367,27 +398,29 @@ export function registerAll(pi: ExtensionAPI): void {
       cwd: ctx.cwd,
       sessionFile: join(ctx.cwd, ".pi", "orchestrator-builder-session"),
     });
+    const builder0 = makeSlot("builder", builder);
     run = {
       spec: result.spec,
       state: { kind: "idle" },
       outcomes: new Map(),
-      builder,
-      activity: emptyActivity(Date.now()),
-      interrupted: false,
+      agents: new Map<AgentRole, AgentSlot>([["builder", builder0]]),
+      activeRole: null,
     };
 
-    // Live builder view: fold each streamed event into the activity snapshot
-    // and repaint the widget (throttled) so the TUI shows the builder's recent
+    // Live builder view: fold each streamed event into the builder slot's
+    // activity and repaint the widget (throttled) so the TUI shows its recent
     // tool log and streamed text mid-run — not just a post-hoc digest. This is
     // a pure-data push (no async get_state); events flowing implies alive.
+    // (When the reviewer slots in, it gets the same onEvent wiring against its
+    // own slot — the reviewer's live panel falls out of this pattern.)
     let lastPaintMs = 0;
     const livePaint = () => {
       const r = run;
       if (!r) return;
-      // Fast path: no async get_state. ctx % uses the cached window (populated
-      // by the transition-time refreshWidget's builderInfo).
-      const info: BuilderInfo = { alive: true, contextPct: computeBuilderPct(r.activity, r.builderContextWindow) };
-      paintWidget(ctx, r.state, r.spec, outcomesArray(r), info, r.activity);
+      // Fast path: no async get_state. ctx % uses the slot's cached window
+      // (populated by the transition-time refreshWidget's slotInfo).
+      const info: BuilderInfo = { alive: true, contextPct: computePct(builder0.activity, builder0.contextWindow) };
+      paintWidget(ctx, r, info);
     };
 
     // Stall watchdog: if the builder emits no events for STALL_WARN_MS during a
@@ -428,7 +461,7 @@ export function registerAll(pi: ExtensionAPI): void {
       const r = run;
       if (!r) return;
       const now = Date.now();
-      r.activity = foldActivity(r.activity, event, now);
+      builder0.activity = foldActivity(builder0.activity, event, now);
       lastEventMs = now;
       stallWarned = false; // events flowing again — re-arm the watchdog
 
