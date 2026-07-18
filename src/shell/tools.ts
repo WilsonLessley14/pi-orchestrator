@@ -19,6 +19,7 @@ import { renderWidgetPanels, type CheckpointOutcome, type BuilderInfo } from "..
 import { foldActivity, renderActivity, type BuilderActivity } from "../core/activity.ts";
 import { createBuilder, ProcessExitedError, TimeoutError } from "./builder.ts";
 import { makeSlot, type AgentSlot, type AgentRole } from "./agent-slot.ts";
+import { newBudget, chargeEdit, type EditBudget } from "../core/edit-cap.ts";
 import type { BuilderEvent } from "../core/rpc.ts";
 
 const BUILDER_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes per tranche
@@ -29,6 +30,10 @@ const WIDGET_THROTTLE_MS = 250;
 // Warn once if the builder goes silent this long during a live turn (may be
 // stalled, or legitimately compacting).
 const STALL_WARN_MS = 5 * 60 * 1000; // 5 minutes
+// The reviewer may make MINOR edits; past this many cumulative lines
+// written/edited in a checkpoint, its turn is aborted and handed back to the
+// orchestrator (the fix is bigger than "minor" — send it to a builder).
+const REVIEWER_EDIT_CAP_LINES = 40;
 
 // Build the tool-result shape pi requires: `text` is what the LLM reads and
 // what the TUI renders; `details` carries the structured payload. Returning a
@@ -65,6 +70,13 @@ function activeSlot(r: RunContext): AgentSlot | null {
 
 export function registerAll(pi: ExtensionAPI): void {
   let run: RunContext | null = null;
+
+  // Reviewer edit-cap state (reset per reviewer_run). The reviewer runs in its
+  // own process so we can't block its edits — we accumulate write/edit lines
+  // from its event stream and abort it when it exceeds the budget.
+  let reviewerBudget: EditBudget = newBudget(REVIEWER_EDIT_CAP_LINES);
+  let reviewerCapTripped = false;
+  let reviewerLastPaint = 0;
 
   // Enforce "no implementation from the orchestrator" structurally. pi's
   // --tools allowlist keeps write/edit away, but bash is needed for validation
@@ -368,6 +380,124 @@ export function registerAll(pi: ExtensionAPI): void {
       await builderSlot(run).handle.kill();
       await refreshWidget(run, ctx);
       return toolResult("Builder killed. The next builder_run starts a fresh session.");
+    },
+  });
+
+  // Lazily create the reviewer slot with its own live wiring: fold events into
+  // its activity (feeds the widget/inspect, same as the builder) AND run the
+  // edit-cap monitor — accumulate write/edit lines and abort the reviewer when
+  // it exceeds REVIEWER_EDIT_CAP_LINES (we can't block its calls from here; the
+  // reviewer is a separate process, so we cap by aborting). Reused across
+  // reviewer_run calls; the budget resets each checkpoint (see reviewer_run).
+  function getOrSpawnReviewer(r: RunContext, ctx: ExtensionContext): AgentSlot {
+    const existing = r.agents.get("reviewer");
+    if (existing) return existing;
+
+    const handle = createBuilder({
+      cwd: ctx.cwd,
+      sessionFile: join(ctx.cwd, ".pi", "orchestrator-reviewer-session"),
+    });
+    const slot = makeSlot("reviewer", handle);
+    r.agents.set("reviewer", slot);
+
+    handle.onEvent((event) => {
+      const now = Date.now();
+      slot.activity = foldActivity(slot.activity, event, now);
+      // Edit cap: charge write/edit tool starts; abort past budget.
+      if (event.kind === "tool_execution_start") {
+        const res = chargeEdit(reviewerBudget, event.tool, event.args);
+        reviewerBudget = res.budget;
+        if (res.overCap && !reviewerCapTripped) {
+          reviewerCapTripped = true;
+          void handle.interrupt();
+          slot.interrupted = true;
+          pi.appendEntry("pi-orchestrator-reviewer-cap", {
+            usedLines: reviewerBudget.usedLines,
+            maxLines: reviewerBudget.maxLines,
+            atMs: now,
+          });
+          ctx.ui.notify(
+            `pi-orchestrator: reviewer exceeded its edit budget (${reviewerBudget.usedLines}/${reviewerBudget.maxLines} lines) — aborted. The fix is bigger than "minor"; send it to a builder.`,
+          );
+        }
+      }
+      // Live repaint (throttled) so the reviewer panel shows activity too.
+      if (now - reviewerLastPaint >= WIDGET_THROTTLE_MS || event.kind === "agent_settled") {
+        reviewerLastPaint = now;
+        void refreshWidget(r, ctx);
+      }
+    });
+
+    return slot;
+  }
+
+  pi.registerTool({
+    name: "reviewer_run",
+    label: "Run reviewer",
+    description:
+      "Hand a completed checkpoint to a FRESH reviewer agent: it runs the checkpoint's validation " +
+      "commands itself, judges the result, may make MINOR fixes (bounded by an edit budget), and reports " +
+      "pass/fail with findings. Use this instead of running validation yourself. Blocks until the reviewer " +
+      "finishes or is aborted (timeout, or edit budget exceeded).",
+    parameters: {
+      type: "object",
+      properties: {
+        checkpoint_id: { type: "string", description: "The checkpoint id (already built) to review." },
+      },
+      required: ["checkpoint_id"],
+    },
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      if (!run) throw new Error("no spec is loaded — call spec_load first");
+      const p = params as { checkpoint_id: string };
+      const checkpoint = run.spec.checkpoints.find((c) => c.id === p.checkpoint_id);
+      if (!checkpoint) throw new Error(`unknown checkpoint id "${p.checkpoint_id}"`);
+
+      const slot = getOrSpawnReviewer(run, ctx);
+      // Reset the edit budget for this checkpoint's review.
+      reviewerBudget = newBudget(REVIEWER_EDIT_CAP_LINES);
+      reviewerCapTripped = false;
+
+      const validation = checkpoint.validation.map((v) => `  $ ${v}`).join("\n");
+      const task =
+        `You are the REVIEWER for checkpoint "${checkpoint.id}".\n\n` +
+        `Goal of the checkpoint: ${checkpoint.goal}\n\n` +
+        `Run these validation commands from the repo root and observe the results:\n${validation}\n\n` +
+        `Then judge:\n` +
+        `- If everything passes and matches the goal, report: PASS.\n` +
+        `- If there is a SMALL, obvious fix (a typo, a missing import, a one-line correction), make it ` +
+        `with your edit tools and re-run the validation. Keep fixes MINIMAL — you have a limited edit ` +
+        `budget (${REVIEWER_EDIT_CAP_LINES} lines); larger changes are the builder's job.\n` +
+        `- If validation fails and the fix is not trivial, report: FAIL, with specific findings ` +
+        `(what failed, expected vs actual, which requirement) for the builder to address.\n\n` +
+        `End with a clear PASS or FAIL and your findings.`;
+
+      run.activeRole = "reviewer";
+      let result;
+      try {
+        result = await runAgentTask(run, slot, checkpoint, task, ctx);
+      } finally {
+        run.activeRole = null;
+      }
+      await refreshWidget(run, ctx);
+
+      if (reviewerCapTripped) {
+        return toolResult(
+          `Reviewer for "${checkpoint.id}" was ABORTED — it exceeded its ${REVIEWER_EDIT_CAP_LINES}-line edit budget. ` +
+            `The needed change is too large for a "minor" reviewer fix. Send this checkpoint back to a builder ` +
+            `(builder_message or builder_kill + builder_run) with the reviewer's findings.\n\n${result.digestText}`,
+          { checkpointId: checkpoint.id, reviewerCapExceeded: true, digest: result.digestText },
+        );
+      }
+      if (takeInterrupted(slot)) {
+        return toolResult(
+          `Reviewer for "${checkpoint.id}" was INTERRUPTED by a human (/inspect). Review the activity and decide how to proceed.\n\n${result.digestText}`,
+          { checkpointId: checkpoint.id, interrupted: true, digest: result.digestText },
+        );
+      }
+      return toolResult(
+        `Reviewer finished checkpoint "${checkpoint.id}". Read its PASS/FAIL verdict and findings below, then advance or send back to a builder.\n\n${result.digestText}`,
+        { checkpointId: checkpoint.id, digest: result.digestText },
+      );
     },
   });
 
