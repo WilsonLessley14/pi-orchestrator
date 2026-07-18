@@ -3,7 +3,23 @@
 // package once pinned in the dev shell (see PLAN.md open items). Runtime is
 // never affected — type-only imports are erased by jiti and node alike.
 
+// pi's on("tool_call") fires before a tool runs and can block it. We only need
+// the bash shape (command string) and the block result. Other tool events pass
+// through untyped.
+export interface ToolCallEvent {
+  toolName: string;
+  input: Record<string, unknown>;
+}
+export interface ToolCallEventResult {
+  block?: boolean;
+  reason?: string;
+}
+
 export interface ExtensionAPI {
+  on(
+    event: "tool_call",
+    handler: (event: ToolCallEvent, ctx: ExtensionContext) => ToolCallEventResult | void | Promise<ToolCallEventResult | void>,
+  ): void;
   on(event: string, handler: (...args: unknown[]) => unknown): void;
   registerTool(definition: ToolDefinition): void;
   registerCommand(name: string, options: CommandOptions): void;

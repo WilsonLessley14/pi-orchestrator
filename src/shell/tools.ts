@@ -10,6 +10,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext, ToolResult } from "../pi-types.ts";
+import { guardBashCommand } from "../core/bash-guard.ts";
 import { parseSpec, type Spec, type Checkpoint } from "../core/spec.ts";
 import { transition, type RunState } from "../core/state.ts";
 import { decide, type FailureKind } from "../core/policy.ts";
@@ -42,6 +43,20 @@ interface RunContext {
 
 export function registerAll(pi: ExtensionAPI): void {
   let run: RunContext | null = null;
+
+  // Enforce "no implementation from the orchestrator" structurally. pi's
+  // --tools allowlist keeps write/edit away, but bash is needed for validation
+  // and `cat > file` slips right through it. This hook vetoes any bash command
+  // that isn't a recognized validation/read command before it runs, and records
+  // the attempt in the audit trail.
+  pi.on("tool_call", (event) => {
+    if (event.toolName !== "bash") return;
+    const command = typeof event.input.command === "string" ? event.input.command : "";
+    const decision = guardBashCommand(command);
+    if (decision.allowed) return;
+    pi.appendEntry("pi-orchestrator-bash-blocked", { command, reason: decision.reason, atMs: Date.now() });
+    return { block: true, reason: decision.reason };
+  });
 
   function outcomesArray(r: RunContext): CheckpointOutcome[] {
     return r.spec.checkpoints.map(
