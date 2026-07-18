@@ -25,12 +25,21 @@ The spec path is given as the argument: `/implement PATH/TO/SPEC`.
 
 ## The tools you use
 
-Registered by the pi-orchestrator extension:
+These come in three different flavors — invoke each the right way. Getting
+this wrong is the most common mistake:
+
+**Slash command** (type it as a message, like `/spec-check ...` — it is NOT a
+shell command and NOT a tool call):
 
 - **`/spec-check <path>`** — parse and **load** the spec. This is the required
   first step: it validates the grammar and creates the builder session.
   Until it succeeds, every `builder_*` tool errors with "no spec is loaded."
+  You cannot run this in bash and there is no `spec-check` binary — it only
+  exists as this slash command, because loading the spec is a pi-side action.
   If it reports violations, stop — the spec must be fixed before any run.
+
+**Tool calls** (invoke as tools, not shell, not slash commands):
+
 - **`builder_run(checkpoint_id, context_files?)`** — send one checkpoint's
   requirements to the builder and **block** until it finishes or fails.
   Returns a digest of what the builder did. Spawns the builder if needed.
@@ -43,8 +52,16 @@ Registered by the pi-orchestrator extension:
 - **`builder_kill()`** — hard reset. The next `builder_run` starts a fresh
   builder session. Use when a session is wedged or you want a clean slate.
 
-The extension does **not** run the validation commands for you. That is your
-job — see below.
+**Bash commands** (run in your shell):
+
+- **`lint-spec <path>`** — validate a spec's grammar from the shell, without
+  loading it. Optional; `/spec-check` already validates as part of loading.
+  Reach for `lint-spec` only if you want to check a spec's format outside a
+  run. It does **not** load the spec for the orchestrator — do not use it in
+  place of `/spec-check`.
+- Your ordinary bash tool — this is how you run each checkpoint's
+  `### Validation` commands (see the loop). The extension does **not** run
+  those for you; validating is your job.
 
 ## The loop
 
