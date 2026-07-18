@@ -286,8 +286,9 @@ export function registerAll(pi: ExtensionAPI): void {
     name: "builder_run",
     label: "Run builder tranche",
     description:
-      "Send a checkpoint's requirements to the builder agent and block until it finishes or fails. " +
-      "Spawns the builder if it is not already running. Returns a compact digest of what the builder did.",
+      "STEP 1 of each checkpoint: send a checkpoint's requirements to the builder agent and block " +
+      "until it finishes. Spawns the builder if needed. Returns a digest of what it did. After this, " +
+      "call reviewer_run for the SAME checkpoint (step 2) — you never validate a checkpoint yourself.",
     parameters: {
       type: "object",
       properties: {
@@ -330,8 +331,8 @@ export function registerAll(pi: ExtensionAPI): void {
         );
       }
       return toolResult(
-        `Builder finished checkpoint "${checkpoint.id}". Now run its validation commands to accept or remediate.\n\n${result.digestText}`,
-        { checkpointId: checkpoint.id, digest: result.digestText },
+        `Builder finished checkpoint "${checkpoint.id}". NEXT STEP: call reviewer_run("${checkpoint.id}") — the reviewer runs the validation and judges the result. Do NOT run validation yourself.\n\n${result.digestText}`,
+        { checkpointId: checkpoint.id, nextStep: "reviewer_run", digest: result.digestText },
       );
     },
   });
@@ -658,7 +659,10 @@ export function registerAll(pi: ExtensionAPI): void {
         .map((c, i) => `${i + 1}. ${c.id} — ${c.goal}\n   validation:\n${c.validation.map((v) => `     $ ${v}`).join("\n")}`)
         .join("\n");
       return toolResult(
-        `Loaded "${res.name}" — ${checkpoints.length} checkpoint(s). Run them in order; run each one's validation commands to accept it.\n\n${rendered}`,
+        `Loaded "${res.name}" — ${checkpoints.length} checkpoint(s). Process them IN ORDER. For each checkpoint, ` +
+          `the loop is: (1) builder_run(id) to build it, then (2) reviewer_run(id) — the reviewer runs the ` +
+          `validation and reports PASS/FAIL. On PASS advance; on FAIL send the findings via builder_message and ` +
+          `reviewer_run again. You do NOT run validation yourself — that is the reviewer's job.\n\n${rendered}`,
         { loaded: true, name: res.name, checkpoints },
       );
     },
