@@ -5,6 +5,7 @@
 import type { Checkpoint } from "./spec.ts";
 import type { RunState } from "./state.ts";
 import { renderActivity, type BuilderActivity } from "./activity.ts";
+import { layoutPanels, LILAC, TEAL, type Panel } from "./panels.ts";
 
 export interface CheckpointOutcome {
   id: string;
@@ -49,16 +50,15 @@ function stateLabel(state: RunState): string {
   }
 }
 
-export function renderWidget(
+// The checkpoint list — the body of the "status" panel.
+function statusBody(
   state: RunState,
   checkpoints: Checkpoint[],
   outcomes: CheckpointOutcome[],
-  builder: BuilderInfo,
   nowMs: number,
-  activity?: BuilderActivity,
 ): string[] {
   const outcomeById = new Map(outcomes.map((o) => [o.id, o]));
-  const lines: string[] = ["orchestrator"];
+  const lines: string[] = [];
 
   for (const cp of checkpoints) {
     const outcome = outcomeById.get(cp.id) ?? { id: cp.id, status: "pending" as const, attempts: 0 };
@@ -77,19 +77,62 @@ export function renderWidget(
 
     lines.push(detail ? `${marker} ${cp.id}  ${detail}` : `${marker} ${cp.id}`);
   }
+  return lines;
+}
 
-  lines.push("");
-
+// The builder liveness line + live activity — the body of the "logs" panel.
+function logsBody(builder: BuilderInfo, nowMs: number, activity?: BuilderActivity): string[] {
   const parts = [`builder: ${builder.alive ? "alive" : "not running"}`];
   if (builder.turn !== undefined) parts.push(`turn ${builder.turn}`);
   if (builder.contextPct !== undefined) parts.push(`ctx ${builder.contextPct}%`);
-  lines.push(parts.join(" · "));
-
-  // Live activity: current tool/file + a tail of the builder's streamed reply,
-  // shown only while the builder is running and has done something.
+  const lines = [parts.join(" · ")];
   if (builder.alive && activity) {
     lines.push(...renderActivity(activity, nowMs));
   }
-
   return lines;
+}
+
+// Flat single-widget rendering (legacy plain-string path / fallback). Kept for
+// callers that don't have a terminal width to lay out two panels.
+export function renderWidget(
+  state: RunState,
+  checkpoints: Checkpoint[],
+  outcomes: CheckpointOutcome[],
+  builder: BuilderInfo,
+  nowMs: number,
+  activity?: BuilderActivity,
+): string[] {
+  return [
+    "orchestrator",
+    ...statusBody(state, checkpoints, outcomes, nowMs),
+    "",
+    ...logsBody(builder, nowMs, activity),
+  ];
+}
+
+// Two-panel rendering: lilac "status" (checkpoints) beside teal "builder logs"
+// (liveness + activity), laid out for the given terminal width. This is what
+// the Component handed to setWidget renders.
+export function renderWidgetPanels(
+  state: RunState,
+  checkpoints: Checkpoint[],
+  outcomes: CheckpointOutcome[],
+  builder: BuilderInfo,
+  nowMs: number,
+  width: number,
+  activity?: BuilderActivity,
+): string[] {
+  // Titles are plain text; renderPanel colors the whole border + title with
+  // the panel color, so wrapping them in fg() here would double-escape.
+  const status: Panel = {
+    title: "status",
+    color: LILAC,
+    body: statusBody(state, checkpoints, outcomes, nowMs),
+  };
+  const logs: Panel = {
+    title: "builder",
+    color: TEAL,
+    body: logsBody(builder, nowMs, activity),
+  };
+  return layoutPanels(status, logs, width);
 }
