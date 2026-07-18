@@ -23,6 +23,12 @@ export interface BuilderHandle {
    * *within* a checkpoint (which must keep the builder's context).
    */
   freshSession(): Promise<void>;
+  /**
+   * Subscribe to every parsed event as it arrives (live, before agent_end),
+   * so the shell can surface the builder's activity in the widget mid-run.
+   * Returns an unsubscribe fn. Handlers must not throw.
+   */
+  onEvent(handler: (event: BuilderEvent) => void): () => void;
   /** Liveness + get_state snapshot. */
   status(): Promise<{ alive: boolean; state?: unknown }>;
   /** Block until agent_end; reject on timeout or process exit. */
@@ -68,6 +74,7 @@ export function createBuilder(opts: SpawnOptions): BuilderHandle {
   let exited: { code: number | null } | null = null;
   let sinceLastPrompt: BuilderEvent[] = [];
   const pendingResponses = new Map<string, (ev: Extract<BuilderEvent, { kind: "response" }>) => void>();
+  const eventSubscribers = new Set<(event: BuilderEvent) => void>();
 
   // The active session dir. freshSession() rotates this to a new unique path so
   // a respawn starts empty instead of resuming the previous checkpoint's
@@ -90,6 +97,7 @@ export function createBuilder(opts: SpawnOptions): BuilderHandle {
       const ev = parseEventLine(line);
       if (ev === null) return;
       sinceLastPrompt.push(ev);
+      for (const sub of eventSubscribers) sub(ev);
       if (ev.kind === "response") {
         const resolve = pendingResponses.get(ev.id);
         if (resolve) {
@@ -202,6 +210,11 @@ export function createBuilder(opts: SpawnOptions): BuilderHandle {
     pendingResponses.clear();
   }
 
+  function onEvent(handler: (event: BuilderEvent) => void): () => void {
+    eventSubscribers.add(handler);
+    return () => eventSubscribers.delete(handler);
+  }
+
   async function freshSession(): Promise<void> {
     await kill();
     // Rotate to a new unique session dir under the base path so the next
@@ -210,5 +223,5 @@ export function createBuilder(opts: SpawnOptions): BuilderHandle {
     sessionDir = `${opts.sessionFile}-${randomUUID()}`;
   }
 
-  return { start, send, freshSession, status, waitForEnd, kill };
+  return { start, send, freshSession, onEvent, status, waitForEnd, kill };
 }
