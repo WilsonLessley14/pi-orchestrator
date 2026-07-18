@@ -129,7 +129,13 @@ export function createBuilder(opts: SpawnOptions): BuilderHandle {
 
   async function send(text: string): Promise<void> {
     sinceLastPrompt = [];
-    write({ kind: "steer", id: randomUUID(), text });
+    // Use `prompt`, NOT `steer`. In pi's RPC, `steer` interrupts an
+    // *in-progress* turn and is a no-op when the builder is idle. Every caller
+    // of send() (remediation, follow-up) targets an idle builder — its prior
+    // turn already ended (waitForEnd resolved on agent_end). Sending `steer`
+    // here started no turn: no inference, no memory use, and waitForEnd then
+    // blocked the full timeout waiting for an agent_end that never came.
+    write({ kind: "prompt", id: randomUUID(), text });
   }
 
   async function status(): Promise<{ alive: boolean; state?: unknown }> {

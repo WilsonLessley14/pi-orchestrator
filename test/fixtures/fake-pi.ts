@@ -60,7 +60,17 @@ rl.on("line", (line) => {
     return;
   }
 
-  if (command === "prompt" || command === "steer") {
+  // `steer` interrupts an IN-PROGRESS turn; on an idle builder pi treats it as
+  // a no-op (no new turn, no agent_end). Modeling that faithfully is what makes
+  // the "send() must use prompt, not steer" contract testable: a steer to this
+  // idle fixture produces only a response and then silence, so a waitForEnd
+  // would hang — exactly the real bug.
+  if (command === "steer") {
+    emit({ type: "response", id, command, success: true });
+    return; // idle: nothing to steer, no turn starts
+  }
+
+  if (command === "prompt") {
     emit({ type: "response", id, command, success: true });
 
     if (scenario === "hang") {
