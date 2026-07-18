@@ -16,8 +16,9 @@ not an agent framework and not an inference stack.
 ### Surfaced
 - `lint-spec <file>` CLI — exit 0 valid, 1 violations (`path:line: message`),
   2 usage/read error.
-- The pi extension's tools: `builder_run`, `builder_message`,
-  `builder_status`, `builder_kill`, and the `/spec-check` command.
+- The pi extension's tools (model-callable): `spec_load`, `builder_run`,
+  `builder_message`, `builder_status`, `builder_kill`; plus the `/spec-check`
+  slash command (human-callable).
 - The spec grammar (`SPEC_FORMAT.md`) and domain format (`DOMAIN_FORMAT.md`) —
   file formats other tools and planning models depend on.
 - Flake outputs: `packages.{lint-spec, pi-orchestrator-setup}` and the
@@ -29,8 +30,9 @@ not an agent framework and not an inference stack.
   I/O and contain no decision logic.
 - Zero runtime dependencies — node builtins only. Import specifiers include
   the `.ts` extension; erasable TypeScript syntax only.
-- `src/core/spec.ts` is the single parser shared by all three validation
-  stages (CLI, `/spec-check`, orchestrator startup) — no duplicate grammar.
+- `src/core/spec.ts` is the single parser shared by every consumer
+  (`lint-spec` CLI, `/spec-check` command, `spec_load` tool) — no duplicate
+  grammar.
 - One builder, singleton (not a pool). No persistence beyond pi's own session
   files. No metrics/logging backend. (See PLAN.md non-goals.)
 

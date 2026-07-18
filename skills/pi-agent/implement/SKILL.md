@@ -25,21 +25,15 @@ The spec path is given as the argument: `/implement PATH/TO/SPEC`.
 
 ## The tools you use
 
-These come in three different flavors — invoke each the right way. Getting
-this wrong is the most common mistake:
+All of these are **tool calls** — invoke them as tools, not as shell commands
+and not as slash commands:
 
-**Slash command** (type it as a message, like `/spec-check ...` — it is NOT a
-shell command and NOT a tool call):
-
-- **`/spec-check <path>`** — parse and **load** the spec. This is the required
-  first step: it validates the grammar and creates the builder session.
-  Until it succeeds, every `builder_*` tool errors with "no spec is loaded."
-  You cannot run this in bash and there is no `spec-check` binary — it only
-  exists as this slash command, because loading the spec is a pi-side action.
-  If it reports violations, stop — the spec must be fixed before any run.
-
-**Tool calls** (invoke as tools, not shell, not slash commands):
-
+- **`spec_load(path)`** — parse and **load** the spec. Required first step;
+  every `builder_*` tool errors with "no spec is loaded" until it succeeds.
+  On success it returns the spec name and every checkpoint's `id`, `goal`, and
+  **validation commands** — so you get the acceptance tests directly, no need
+  to re-read the file. If it returns violations, stop: the spec must be fixed
+  before any run.
 - **`builder_run(checkpoint_id, context_files?)`** — send one checkpoint's
   requirements to the builder and **block** until it finishes or fails.
   Returns a digest of what the builder did. Spawns the builder if needed.
@@ -52,28 +46,22 @@ shell command and NOT a tool call):
 - **`builder_kill()`** — hard reset. The next `builder_run` starts a fresh
   builder session. Use when a session is wedged or you want a clean slate.
 
-**Bash commands** (run in your shell):
+You also run each checkpoint's validation commands with your **ordinary bash
+tool** — the extension does not run them for you; validating is your job.
 
-- **`lint-spec <path>`** — validate a spec's grammar from the shell, without
-  loading it. Optional; `/spec-check` already validates as part of loading.
-  Reach for `lint-spec` only if you want to check a spec's format outside a
-  run. It does **not** load the spec for the orchestrator — do not use it in
-  place of `/spec-check`.
-- Your ordinary bash tool — this is how you run each checkpoint's
-  `### Validation` commands (see the loop). The extension does **not** run
-  those for you; validating is your job.
+(There is also a `/spec-check` slash command, but that is for a *human* to
+pre-validate a spec interactively — you cannot call it. Use `spec_load`.)
 
 ## The loop
 
-1. **Load.** Run `/spec-check <path>`. If it reports violations, stop and
-   report them; the spec is not runnable. On success it prints the checkpoint
-   count and the widget shows the plan.
+1. **Load.** Call `spec_load(path)`. If it returns violations, stop and report
+   them; the spec is not runnable. On success you get the checkpoint list with
+   each checkpoint's validation commands — keep these; they are your
+   acceptance tests. The widget shows the plan.
 
-2. **Read the spec yourself.** Open the spec file (you have the path). You
-   need each checkpoint's `### Validation` block — those shell commands are
-   the acceptance test, and running them is your responsibility. Also read the
-   `## Context` (domain reference, conventions) so you understand the
-   boundary. The checkpoints run in document order.
+2. **Read the boundary.** Open the spec file's `## Context` (domain reference,
+   conventions) so you understand the boundary the builder works within.
+   Checkpoints run in the order `spec_load` returned them (document order).
 
 3. **For each checkpoint, in order:**
    a. `builder_run(checkpoint_id)`. Pass `context_files` if the checkpoint's

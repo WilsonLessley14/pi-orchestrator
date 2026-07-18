@@ -1,4 +1,5 @@
-// Imperative shell. Registers the four builder tools + /spec-check, and keeps
+// Imperative shell. Registers the spec_load + four builder tools, the
+// /spec-check human command, and keeps
 // the TUI widget in sync by calling ctx.ui.setWidget(renderWidget(...)) on
 // every state transition. Checkpoint outcomes are persisted with
 // pi.appendEntry (the audit trail — no other logging).
@@ -116,7 +117,7 @@ export function registerAll(pi: ExtensionAPI): void {
       required: ["checkpoint_id"],
     },
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      if (!run) throw new Error("no spec is loaded — run /spec-check first, then start a run");
+      if (!run) throw new Error("no spec is loaded — call the spec_load tool first, then start a run");
       const p = params as { checkpoint_id: string; context_files?: string[] };
       const checkpoint = run.spec.checkpoints.find((c) => c.id === p.checkpoint_id);
       if (!checkpoint) throw new Error(`unknown checkpoint id "${p.checkpoint_id}"`);
@@ -178,6 +179,83 @@ export function registerAll(pi: ExtensionAPI): void {
     },
   });
 
+  // Shared load logic for both the spec_load tool (model-callable) and the
+  // /spec-check command (human-callable). Returns a structured result;
+  // callers decide how to surface it (tool return value vs. UI notify).
+  type LoadResult =
+    | { ok: false; error: string }
+    | { ok: false; violations: { line: number; message: string }[]; path: string }
+    | { ok: true; name: string; checkpoints: Checkpoint[] };
+
+  async function loadSpec(path: string, ctx: ExtensionContext): Promise<LoadResult> {
+    if (!path) return { ok: false, error: "no spec path given" };
+
+    let text: string;
+    try {
+      text = readFileSync(path, "utf8");
+    } catch (err) {
+      return { ok: false, error: `cannot read ${path}: ${(err as Error).message}` };
+    }
+
+    const result = parseSpec(text);
+    if (!result.ok) {
+      return { ok: false, violations: result.violations, path };
+    }
+
+    const builder = createBuilder({
+      cwd: ctx.cwd,
+      sessionFile: join(ctx.cwd, ".pi", "orchestrator-builder-session"),
+    });
+    run = {
+      spec: result.spec,
+      state: { kind: "idle" },
+      outcomes: new Map(),
+      builder,
+    };
+    await refreshWidget(run, ctx);
+    return { ok: true, name: result.spec.name, checkpoints: result.spec.checkpoints };
+  }
+
+  // Model-callable: the orchestrator loads a spec itself (the /spec-check
+  // slash command is human-only and the model cannot trigger it).
+  pi.registerTool({
+    name: "spec_load",
+    label: "Load spec",
+    description:
+      "Parse and load an implementation spec so a run can begin. Required before any builder_* tool. " +
+      "Returns the spec name and its checkpoints (id, goal, and the validation commands you must run to " +
+      "accept each checkpoint), or the grammar violations if the spec is invalid.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Path to the spec .md file, relative to the working directory." },
+      },
+      required: ["path"],
+    },
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const p = params as { path: string };
+      const res = await loadSpec(p.path.trim(), ctx);
+      if (!res.ok) {
+        if ("violations" in res) {
+          return {
+            loaded: false,
+            violations: res.violations.map((v) => `${res.path}:${v.line}: ${v.message}`),
+          };
+        }
+        return { loaded: false, error: res.error };
+      }
+      return {
+        loaded: true,
+        name: res.name,
+        checkpoints: res.checkpoints.map((c) => ({
+          id: c.id,
+          goal: c.goal,
+          validation: c.validation,
+        })),
+      };
+    },
+  });
+
   pi.registerCommand("spec-check", {
     description: "Parse a spec file and load it for the orchestrator, or report grammar violations.",
     async handler(args: string, ctx: ExtensionCommandContext) {
@@ -186,37 +264,19 @@ export function registerAll(pi: ExtensionAPI): void {
         ctx.ui.notify("usage: /spec-check <path/to/spec.md>");
         return;
       }
-
-      let text: string;
-      try {
-        text = readFileSync(path, "utf8");
-      } catch (err) {
-        ctx.ui.notify(`cannot read ${path}: ${(err as Error).message}`);
+      const res = await loadSpec(path, ctx);
+      if (!res.ok) {
+        if ("violations" in res) {
+          ctx.ui.notify(
+            `${res.path}: ${res.violations.length} violation(s):\n` +
+              res.violations.map((v) => `  ${res.path}:${v.line}: ${v.message}`).join("\n"),
+          );
+        } else {
+          ctx.ui.notify(res.error);
+        }
         return;
       }
-
-      const result = parseSpec(text);
-      if (!result.ok) {
-        ctx.ui.notify(
-          `${path}: ${result.violations.length} violation(s):\n` +
-            result.violations.map((v) => `  ${path}:${v.line}: ${v.message}`).join("\n"),
-        );
-        return;
-      }
-
-      const builder = createBuilder({
-        cwd: ctx.cwd,
-        sessionFile: join(ctx.cwd, ".pi", "orchestrator-builder-session"),
-      });
-      run = {
-        spec: result.spec,
-        state: { kind: "idle" },
-        outcomes: new Map(),
-        builder,
-      };
-
-      ctx.ui.notify(`loaded ${result.spec.name} — ${result.spec.checkpoints.length} checkpoint(s)`);
-      await refreshWidget(run, ctx);
+      ctx.ui.notify(`loaded ${res.name} — ${res.checkpoints.length} checkpoint(s)`);
     },
   });
 }
