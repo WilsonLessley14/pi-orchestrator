@@ -157,8 +157,18 @@ export function createBuilder(opts: SpawnOptions): BuilderHandle {
     return { alive: !exited, state };
   }
 
+  // The turn is truly done at agent_settled, OR at an agent_end that is NOT
+  // going to auto-retry. A plain agent_end with willRetry:true (e.g. after an
+  // overflow compaction) is a mid-turn checkpoint — pi starts another run — so
+  // resolving on it would return before the builder is actually finished, and
+  // waiting only for agent_end could hang if the definitive signal is
+  // agent_settled. Keying off this predicate handles both.
+  function isTurnEnd(e: BuilderEvent): boolean {
+    return e.kind === "agent_settled" || (e.kind === "agent_end" && e.willRetry === false);
+  }
+
   async function waitForEnd(timeoutMs: number): Promise<BuilderEvent[]> {
-    const alreadySeen = sinceLastPrompt.findIndex((e) => e.kind === "agent_end");
+    const alreadySeen = sinceLastPrompt.findIndex(isTurnEnd);
     if (alreadySeen !== -1) {
       return sinceLastPrompt.slice(0, alreadySeen + 1);
     }
@@ -187,7 +197,7 @@ export function createBuilder(opts: SpawnOptions): BuilderHandle {
       proc.once("exit", onExit);
 
       const interval = setInterval(() => {
-        const idx = sinceLastPrompt.findIndex((e) => e.kind === "agent_end");
+        const idx = sinceLastPrompt.findIndex(isTurnEnd);
         if (idx !== -1 && !settled) {
           settled = true;
           cleanup();

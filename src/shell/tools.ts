@@ -318,10 +318,15 @@ export function registerAll(pi: ExtensionAPI): void {
       const now = Date.now();
       r.activity = foldActivity(r.activity, event, now);
 
+      // agent_settled (or a terminal agent_end) is the real end of the turn —
+      // an agent_end with willRetry means pi auto-retries, so the tick keeps
+      // running through it. Only stop the heartbeat when the turn truly settles.
+      const isTerminal =
+        event.kind === "agent_settled" || (event.kind === "agent_end" && event.willRetry === false);
       if (event.kind === "agent_start") startTick();
-      if (event.kind === "agent_end") stopTick();
+      if (isTerminal) stopTick();
 
-      if (now - lastPaintMs < WIDGET_THROTTLE_MS && event.kind !== "agent_end") return;
+      if (now - lastPaintMs < WIDGET_THROTTLE_MS && !isTerminal) return;
       lastPaintMs = now;
       livePaint();
     });

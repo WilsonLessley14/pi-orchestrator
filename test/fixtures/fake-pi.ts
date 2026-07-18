@@ -84,11 +84,33 @@ rl.on("line", (line) => {
       process.exit(1);
     }
 
+    if (scenario === "compaction") {
+      // Overflow-compaction: first run ends with willRetry:true (NOT the real
+      // end), pi auto-retries a second run, then the turn settles. waitForEnd
+      // must wait through the retry to agent_settled, not resolve on the first
+      // agent_end.
+      emit({ type: "agent_start" });
+      emit({ type: "tool_execution_start", toolCallId: "t1", toolName: "write", args: { path: "a.rs" } });
+      emit({ type: "tool_execution_end", toolCallId: "t1", toolName: "write", isError: false });
+      emit({ type: "compaction_start", reason: "overflow" });
+      emit({ type: "compaction_end" });
+      emit({ type: "agent_end", messages: [], willRetry: true }); // NOT the end
+      // auto-retry: a second run
+      emit({ type: "tool_execution_start", toolCallId: "t2", toolName: "bash", args: { cmd: "cargo test" } });
+      emit({ type: "tool_execution_end", toolCallId: "t2", toolName: "bash", isError: false });
+      emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "done after retry" } });
+      emit({ type: "agent_end", messages: [], willRetry: false });
+      emit({ type: "agent_settled" });
+      return;
+    }
+
     // happy / respond — field names match pi's real wire (toolName, not tool).
+    // Real sequence ends agent_end (terminal) then agent_settled.
     emit({ type: "agent_start" });
     emit({ type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { cmd: "echo hi" } });
     emit({ type: "tool_execution_end", toolCallId: "t1", toolName: "bash", isError: false, result: "hi" });
     emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "done" } });
-    emit({ type: "agent_end", messages: [] });
+    emit({ type: "agent_end", messages: [], willRetry: false });
+    emit({ type: "agent_settled" });
   }
 });
