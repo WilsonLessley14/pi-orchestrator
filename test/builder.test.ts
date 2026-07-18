@@ -48,7 +48,9 @@ test("status reports alive with get_state data while the child is running", asyn
     await b.start("do the thing");
     const s = await b.status();
     assert.equal(s.alive, true);
-    assert.deepEqual(s.state, { messageCount: 1 });
+    // get_state carries messageCount (the turn proxy) plus the fixture's
+    // reported sessionDir; assert on the field the shell actually reads.
+    assert.equal((s.state as { messageCount: number }).messageCount, 1);
     await b.waitForEnd(5000);
     await b.kill();
   });
@@ -110,6 +112,40 @@ test("kill() then start() again resumes with a fresh process", async () => {
     await b.start("second, after respawn");
     const events = await b.waitForEnd(5000);
     assert.equal(events.at(-1)!.kind, "agent_end");
+    await b.kill();
+  });
+});
+
+test("kill() alone keeps the same session dir (in-phase crash recovery resumes)", async () => {
+  await withScenario("happy", async () => {
+    const b = fakeBuilder("happy");
+    await b.start("phase 1");
+    const first = (await b.status()).state as { sessionDir: string };
+
+    // A policy respawn within a phase kills but does NOT rotate — the next
+    // spawn must resume the SAME session dir so in-phase work isn't lost.
+    await b.kill();
+    await b.start("phase 1, after crash");
+    const afterKill = (await b.status()).state as { sessionDir: string };
+
+    assert.equal(afterKill.sessionDir, first.sessionDir);
+    await b.kill();
+  });
+});
+
+test("freshSession() rotates the session dir so a new phase starts with no prior context", async () => {
+  await withScenario("happy", async () => {
+    const b = fakeBuilder("happy");
+    await b.start("phase 1");
+    const phase1 = (await b.status()).state as { sessionDir: string };
+
+    // New phase: fresh builder, fresh session dir.
+    await b.freshSession();
+    await b.start("phase 2");
+    const phase2 = (await b.status()).state as { sessionDir: string };
+
+    assert.notEqual(phase2.sessionDir, phase1.sessionDir);
+    assert.ok(phase1.sessionDir.length > 0 && phase2.sessionDir.length > 0);
     await b.kill();
   });
 });

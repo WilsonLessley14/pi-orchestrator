@@ -14,6 +14,15 @@ export interface BuilderHandle {
   start(task: string): Promise<void>;
   /** Follow-up message into the same session. */
   send(text: string): Promise<void>;
+  /**
+   * Start a genuinely fresh builder for a new phase: kill the current child
+   * and rotate to a new session dir, so the next start() has NO context from
+   * prior checkpoints. Respawning against the same dir would resume (rehydrate)
+   * the old session, so a fresh phase requires a new dir — that's what this
+   * does. Use this at the start of each checkpoint; use send() for remediation
+   * *within* a checkpoint (which must keep the builder's context).
+   */
+  freshSession(): Promise<void>;
   /** Liveness + get_state snapshot. */
   status(): Promise<{ alive: boolean; state?: unknown }>;
   /** Block until agent_end; reject on timeout or process exit. */
@@ -27,7 +36,12 @@ export interface SpawnOptions {
   /** Session file path — respawning with the same file resumes the session. */
   sessionFile: string;
   piBin?: string;
-  /** Test hook: override argv entirely (defaults to `[piBin, --mode, rpc, --session-dir, sessionFile]`). */
+  /**
+   * Test hook: prefix args placed before the always-appended
+   * `--session-dir <sessionDir>`. Defaults to `["--mode", "rpc"]`. The
+   * session-dir is appended by the builder (not part of this override) so
+   * freshSession()'s rotation always reaches the child.
+   */
   spawnArgv?: string[];
   spawnCommand?: string;
 }
@@ -55,13 +69,19 @@ export function createBuilder(opts: SpawnOptions): BuilderHandle {
   let sinceLastPrompt: BuilderEvent[] = [];
   const pendingResponses = new Map<string, (ev: Extract<BuilderEvent, { kind: "response" }>) => void>();
 
+  // The active session dir. freshSession() rotates this to a new unique path so
+  // a respawn starts empty instead of resuming the previous checkpoint's
+  // session. Starts at opts.sessionFile for the first phase.
+  let sessionDir = opts.sessionFile;
+
   function ensureSpawned(): ChildProcessByStdio<Writable, Readable, null> {
     if (child && !exited) return child;
 
     exited = null;
     sinceLastPrompt = [];
     const command = opts.spawnCommand ?? opts.piBin ?? "pi";
-    const argv = opts.spawnArgv ?? ["--mode", "rpc", "--session-dir", opts.sessionFile];
+    const prefixArgs = opts.spawnArgv ?? ["--mode", "rpc"];
+    const argv = [...prefixArgs, "--session-dir", sessionDir];
     const proc = spawn(command, argv, { cwd: opts.cwd, stdio: ["pipe", "pipe", "inherit"] });
 
     const lineReader = createInterface({ input: proc.stdout, terminal: false });
@@ -182,5 +202,13 @@ export function createBuilder(opts: SpawnOptions): BuilderHandle {
     pendingResponses.clear();
   }
 
-  return { start, send, status, waitForEnd, kill };
+  async function freshSession(): Promise<void> {
+    await kill();
+    // Rotate to a new unique session dir under the base path so the next
+    // spawn cannot resume the just-killed session. `${base}-<uuid>` keeps all
+    // phase sessions co-located under the configured directory.
+    sessionDir = `${opts.sessionFile}-${randomUUID()}`;
+  }
+
+  return { start, send, freshSession, status, waitForEnd, kill };
 }

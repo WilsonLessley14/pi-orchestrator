@@ -87,6 +87,13 @@ export function registerAll(pi: ExtensionAPI): void {
       await refreshWidget(r, ctx);
       try {
         if (attempt === 1) {
+          // Fresh builder per phase: each checkpoint starts from a clean
+          // session with NO context carried over from prior checkpoints. This
+          // is the whole point of the orchestrator/builder split — the builder
+          // stays cheap and on-task instead of dragging every prior tranche's
+          // transcript forward. Remediation *within* a phase (attempt > 1) uses
+          // send(), which keeps the builder's context so it can fix its work.
+          await r.builder.freshSession();
           await r.builder.start(task);
         } else {
           await r.builder.send(task);
