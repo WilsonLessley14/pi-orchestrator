@@ -1,11 +1,16 @@
 // Pure. JSONL codec for pi --mode rpc traffic. Framing rules per pi's rpc
 // docs: strict \n delimiter, tolerate trailing \r, never throw on garbage.
 
+// Event field names match pi's agent runtime verbatim (passed through raw in
+// rpc-mode.ts, no renaming): tool events use `toolName`/`toolCallId` and the
+// end event carries `result`. agent_end carries the full `messages` array,
+// not a top-level error string. We normalize to our own `tool` field for the
+// rest of the pipeline, but the WIRE name is `toolName`.
 export type BuilderEvent =
   | { kind: "agent_start" }
-  | { kind: "agent_end"; error?: string }
+  | { kind: "agent_end" }
   | { kind: "tool_execution_start"; tool: string; args?: unknown }
-  | { kind: "tool_execution_end"; tool: string; isError: boolean }
+  | { kind: "tool_execution_end"; tool: string; isError: boolean; result?: unknown }
   | { kind: "message_update"; text: string }
   | { kind: "extension_error"; message: string }
   | { kind: "response"; id: string; command: string; success: boolean; data?: unknown };
@@ -45,29 +50,36 @@ export function parseEventLine(line: string): BuilderEvent | null {
     case "agent_start":
       return { kind: "agent_start" };
 
-    case "agent_end": {
-      const error = typeof rec.error === "string" ? rec.error : undefined;
-      return { kind: "agent_end", error };
-    }
+    case "agent_end":
+      // pi's agent_end carries the full messages array; we only need the fact
+      // that the turn ended. Errors surface as extension_error / isError on
+      // tool ends, not a top-level agent_end.error.
+      return { kind: "agent_end" };
 
     case "tool_execution_start": {
-      const tool = typeof rec.tool === "string" ? rec.tool : undefined;
+      // pi's wire field is `toolName` (not `tool`). Reading `tool` here was
+      // the churn bug: every builder tool call parsed to null and got dropped,
+      // so the digest reported "Tools: none invoked" while files were written.
+      const tool = typeof rec.toolName === "string" ? rec.toolName : undefined;
       if (tool === undefined) return null;
       return { kind: "tool_execution_start", tool, args: rec.args };
     }
 
     case "tool_execution_end": {
-      const tool = typeof rec.tool === "string" ? rec.tool : undefined;
+      const tool = typeof rec.toolName === "string" ? rec.toolName : undefined;
       if (tool === undefined) return null;
       const isError = rec.isError === true;
-      return { kind: "tool_execution_end", tool, isError };
+      return { kind: "tool_execution_end", tool, isError, result: rec.result };
     }
 
     case "message_update": {
-      // pi nests streamed text under assistantMessageEvent.delta (thinking or
-      // text deltas); there is no top-level `text` field.
-      const ev = rec.assistantMessageEvent as { delta?: unknown } | undefined;
-      const text = typeof ev?.delta === "string" ? ev.delta : "";
+      // pi nests streamed text under assistantMessageEvent.delta. Only
+      // text_delta is the builder's actual reply — thinking_delta and
+      // toolcall_delta also carry `delta`, but folding those into the digest's
+      // "Final message" buried the real output under the builder's inner
+      // monologue (a major source of orchestrator churn). Ignore all but text.
+      const ev = rec.assistantMessageEvent as { type?: unknown; delta?: unknown } | undefined;
+      const text = ev?.type === "text_delta" && typeof ev.delta === "string" ? ev.delta : "";
       return { kind: "message_update", text };
     }
 

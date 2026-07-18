@@ -27,7 +27,6 @@ export function digest(events: BuilderEvent[], finalMessageBudget = 500): string
   const errors: string[] = [];
   let finalMessage = "";
   let sawAgentEnd = false;
-  let agentEndError: string | undefined;
 
   // tool_execution_start carries args (where file paths live);
   // tool_execution_end carries the success/failure outcome. Correlate by
@@ -49,6 +48,10 @@ export function digest(events: BuilderEvent[], finalMessageBudget = 500): string
         else stats.success++;
         toolStats.set(ev.tool, stats);
         pendingArgsByTool[ev.tool]?.shift();
+        // The end event's result can also name a file (write/edit report the
+        // path they wrote) — a fallback when start args didn't carry one.
+        const resultPath = extractFilePath(ev.result);
+        if (resultPath) files.add(resultPath);
         break;
       }
       case "message_update":
@@ -59,7 +62,6 @@ export function digest(events: BuilderEvent[], finalMessageBudget = 500): string
         break;
       case "agent_end":
         sawAgentEnd = true;
-        agentEndError = ev.error;
         break;
       default:
         break;
@@ -83,7 +85,6 @@ export function digest(events: BuilderEvent[], finalMessageBudget = 500): string
     lines.push(`Files touched: ${[...files].sort().join(", ")}`);
   }
 
-  if (agentEndError) errors.push(agentEndError);
   if (errors.length > 0) {
     lines.push(`Errors: ${errors.join("; ")}`);
   }
