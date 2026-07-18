@@ -140,11 +140,15 @@ export function renderWidget(
 
 // N-panel rendering: orchestrator (lilac) | builder (teal) | reviewer (yellow),
 // laid out for the terminal width. The non-active agents' panels are dimmed so
-// it's obvious who is live. Reviewer panel only appears once a reviewer exists.
+// it's obvious who is live. All three panels ALWAYS render — the builder and
+// reviewer show "not running" (dimmed) until they've run, so the full pipeline
+// is visible from the start.
 export function renderWidgetPanels(m: WidgetModel, nowMs: number, width: number): string[] {
   // Exactly one agent is active at a time. The orchestrator panel is "active"
   // when no agent is running (it's routing/deciding).
   const orchActive = m.activeRole === null;
+  // The reviewer may not have a slot yet; show a placeholder "not running".
+  const reviewer = m.reviewer ?? { info: { alive: false } };
 
   const panels: Panel[] = [
     {
@@ -159,16 +163,13 @@ export function renderWidgetPanels(m: WidgetModel, nowMs: number, width: number)
       active: m.activeRole === "builder",
       body: agentBody("builder", m.builder.info, nowMs, m.builder.activity),
     },
-  ];
-
-  if (m.reviewer) {
-    panels.push({
+    {
       title: "reviewer",
       color: YELLOW,
       active: m.activeRole === "reviewer",
-      body: agentBody("reviewer", m.reviewer.info, nowMs, m.reviewer.activity),
-    });
-  }
+      body: agentBody("reviewer", reviewer.info, nowMs, reviewer.activity),
+    },
+  ];
 
   return layoutAllPanels(panels, width);
 }

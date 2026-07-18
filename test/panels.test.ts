@@ -110,24 +110,27 @@ test("both context percentages render (orchestrator + builder)", async () => {
   assert.match(flat, /ctx 47%/); // builder
 });
 
-test("reviewer panel appears (yellow) only when reviewer model is present", async () => {
+test("reviewer panel ALWAYS renders (dimmed 'not running' until it has a slot)", async () => {
   const { renderWidgetPanels } = await import("../src/core/render.ts");
   const base = {
     state: { kind: "validating" as const, checkpointId: "core", attempt: 1 },
     checkpoints: [{ id: "core", goal: "", requirements: "", validation: [] }],
     outcomes: [{ id: "core", status: "active" as const, attempts: 1 }],
-    activeRole: "reviewer" as const,
+    activeRole: null,
     builder: { info: { alive: false } },
   };
+  // Even with NO reviewer model, the panel shows as "not running".
   const without = renderWidgetPanels(base, 0, 160).join("\n");
-  assert.doesNotMatch(without, /reviewer/);
+  assert.match(without, /reviewer/);
+  assert.match(without, /reviewer: not running/);
 
+  // Once active, the reviewer panel is full yellow with its data.
   const withRev = renderWidgetPanels(
-    { ...base, reviewer: { info: { alive: true, contextPct: 12 } } },
+    { ...base, activeRole: "reviewer", reviewer: { info: { alive: true, contextPct: 12 } } },
     0,
     160,
   ).join("\n");
-  assert.match(withRev, /reviewer/);
+  assert.match(withRev, /reviewer: alive · ctx 12%/);
   assert.match(withRev, /230;200;90/); // YELLOW ansi = reviewer active (full color)
 });
 
