@@ -29,7 +29,11 @@ export type BuilderEvent =
   | { kind: "agent_settled" }
   | { kind: "tool_execution_start"; tool: string; args?: unknown }
   | { kind: "tool_execution_end"; tool: string; isError: boolean; result?: unknown }
-  | { kind: "message_update"; text: string }
+  // Streamed deltas. `text` is the reply (text_delta) — this is what the digest
+  // uses. `thinking` is the model's reasoning (thinking_delta) — shown loosely
+  // in the widget's thinking region but NOT folded into the digest. Exactly one
+  // is non-empty per event (the other is "").
+  | { kind: "message_update"; text: string; thinking: string }
   // message_end carries the completed assistant message with its token usage.
   // inputTokens (usage.input) is the builder's current context occupancy — we
   // divide it by the model's contextWindow for the "ctx %" in the widget.
@@ -143,13 +147,17 @@ function tryAgentSessionEvent(rec: Record<string, unknown>, type: string): Build
 
     case "message_update": {
       if (e.type !== "message_update") return null;
-      // Streamed text lives in assistantMessageEvent. Only text_delta is the
-      // builder's actual reply — thinking_delta/toolcall_delta also carry a
-      // `delta`, but folding those into the digest buried real output under
-      // inner monologue (a major source of orchestrator churn).
+      // Streamed deltas live in assistantMessageEvent. text_delta is the reply
+      // (goes to the digest); thinking_delta is the model's reasoning (widget
+      // thinking region only — never the digest, to avoid burying real output
+      // under inner monologue, the churn we fixed before). toolcall_delta also
+      // carries a `delta` but we ignore it.
       const ame = e.assistantMessageEvent;
+      // Narrow to the delta-bearing variants (the pinned type only has `delta`
+      // on text_delta/thinking_delta/toolcall_delta).
       const text = ame?.type === "text_delta" && typeof ame.delta === "string" ? ame.delta : "";
-      return { kind: "message_update", text };
+      const thinking = ame?.type === "thinking_delta" && typeof ame.delta === "string" ? ame.delta : "";
+      return { kind: "message_update", text, thinking };
     }
 
     case "message_end": {

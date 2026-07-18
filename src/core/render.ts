@@ -4,7 +4,7 @@
 
 import type { Checkpoint } from "./spec.ts";
 import type { RunState } from "./state.ts";
-import { renderActivity, type BuilderActivity } from "./activity.ts";
+import { renderActivity, renderActivityFixed, type BuilderActivity } from "./activity.ts";
 import { layoutAllPanels, LILAC, TEAL, YELLOW, type Panel } from "./panels.ts";
 
 export interface CheckpointOutcome {
@@ -87,17 +87,47 @@ function statusBody(
   return lines;
 }
 
-// An agent panel body: a "<label>: alive · turn N · ctx X%" line + live
-// activity (rolling tool log + streamed text). Generic over builder/reviewer.
-function agentBody(label: string, info: BuilderInfo, nowMs: number, activity?: BuilderActivity): string[] {
+// Fixed panel geometry so the widget is a stable, readable height and the
+// bottom of each agent panel is a dedicated "thinking" region.
+export const PANEL_HEIGHT = 10; // total lines incl. border
+const BODY_HEIGHT = PANEL_HEIGHT - 2; // content lines inside the border
+const HEADER_LINES = 1; // "<label>: alive · turn N · ctx X%"
+const ACTIVITY_HEIGHT = BODY_HEIGHT - HEADER_LINES; // tool log + thinking region
+const THINKING_LINES = 4; // bottom N lines of the activity region
+
+// An agent panel body at a FIXED height: a header line, then the tool log, then
+// a dedicated thinking region at the bottom. Generic over builder/reviewer.
+// contentWidth is the panel's inner width (for wrapping the thinking text).
+function agentBody(
+  label: string,
+  info: BuilderInfo,
+  nowMs: number,
+  contentWidth: number,
+  activity?: BuilderActivity,
+): string[] {
   const parts = [`${label}: ${info.alive ? "alive" : "not running"}`];
   if (info.turn !== undefined) parts.push(`turn ${info.turn}`);
   if (info.contextPct !== undefined) parts.push(`ctx ${info.contextPct}%`);
-  const lines = [parts.join(" · ")];
-  if (info.alive && activity) {
-    lines.push(...renderActivity(activity, nowMs));
-  }
-  return lines;
+  const header = [parts.join(" · ")];
+
+  const body = activity
+    ? renderActivityFixed(activity, nowMs, ACTIVITY_HEIGHT, contentWidth, THINKING_LINES)
+    : Array<string>(ACTIVITY_HEIGHT).fill("");
+  return [...header, ...body];
+}
+
+// Per-panel inner content width for N panels laid out across totalWidth (mirror
+// of the layout math in panels.ts). Used to wrap the thinking text to fit.
+function panelInnerWidth(totalWidth: number, n: number, gap = 3): number {
+  const outer = Math.floor((totalWidth - gap * (n - 1)) / n);
+  return Math.max(4, outer - 2);
+}
+
+// Pad (with blanks) or truncate a body to exactly `height` lines, so all panels
+// share the fixed PANEL_HEIGHT.
+function fitHeight(lines: string[], height: number): string[] {
+  if (lines.length >= height) return lines.slice(0, height);
+  return [...lines, ...Array<string>(height - lines.length).fill("")];
 }
 
 // One agent's live data for the widget.
@@ -134,7 +164,7 @@ export function renderWidget(
     "orchestrator",
     ...statusBody(state, checkpoints, outcomes, nowMs),
     "",
-    ...agentBody("builder", builder, nowMs, activity),
+    ...agentBody("builder", builder, nowMs, 44, activity),
   ];
 }
 
@@ -149,25 +179,29 @@ export function renderWidgetPanels(m: WidgetModel, nowMs: number, width: number)
   const orchActive = m.activeRole === null;
   // The reviewer may not have a slot yet; show a placeholder "not running".
   const reviewer = m.reviewer ?? { info: { alive: false } };
+  // Inner width per panel (3 across when wide) so the thinking text wraps to
+  // fit. When stacked, panels are full-width, but wrapping to the row width is
+  // a safe lower bound (longer lines just don't fill the panel).
+  const cw = panelInnerWidth(width, 3);
 
   const panels: Panel[] = [
     {
       title: "orchestrator",
       color: LILAC,
       active: orchActive,
-      body: statusBody(m.state, m.checkpoints, m.outcomes, nowMs, m.orchestratorPct),
+      body: fitHeight(statusBody(m.state, m.checkpoints, m.outcomes, nowMs, m.orchestratorPct), BODY_HEIGHT),
     },
     {
       title: "builder",
       color: TEAL,
       active: m.activeRole === "builder",
-      body: agentBody("builder", m.builder.info, nowMs, m.builder.activity),
+      body: agentBody("builder", m.builder.info, nowMs, cw, m.builder.activity),
     },
     {
       title: "reviewer",
       color: YELLOW,
       active: m.activeRole === "reviewer",
-      body: agentBody("reviewer", reviewer.info, nowMs, reviewer.activity),
+      body: agentBody("reviewer", reviewer.info, nowMs, cw, reviewer.activity),
     },
   ];
 
