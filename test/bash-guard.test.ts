@@ -11,15 +11,15 @@ function blocked(cmd: string) {
   assert.ok(d.reason && d.reason.length > 0, "block must carry a reason");
 }
 
-test("allows common validation commands", () => {
-  allowed("cargo test");
-  allowed("cargo clippy -- -D warnings");
-  allowed("just validate");
-  allowed("just lint");
-  allowed("npm run test");
-  allowed("go build ./...");
-  allowed("pytest -q");
-  allowed("tsc --noEmit");
+test("BLOCKS build/test/run runners — those are the builder/reviewer's job", () => {
+  // The orchestrator's bash is read-only diagnosis only; running/building the
+  // project (esp. `cargo run`, which executes arbitrary code) is not its role.
+  blocked("cargo test");
+  blocked("cargo run -- task add x");
+  blocked("just validate");
+  blocked("npm run test");
+  blocked("go build ./...");
+  blocked("pytest -q");
 });
 
 test("allows read-only inspection", () => {
@@ -29,6 +29,7 @@ test("allows read-only inspection", () => {
   allowed("rg foo");
   allowed("find . -name '*.rs'");
   allowed("wc -l src/lib.rs");
+  allowed("diff a.rs b.rs");
 });
 
 test("allows read-only git subcommands only", () => {
@@ -76,13 +77,12 @@ test("redirection into a file is blocked regardless of verb", () => {
 });
 
 test("tolerates the stderr-merge redirect forms (not file writes)", () => {
-  allowed("cargo test 2>&1");
   allowed("grep foo bar 2>&1");
+  allowed("cat src/main.rs 2>&1");
 });
 
 test("strips leading env-assignments before reading the verb", () => {
-  allowed("RUST_LOG=debug cargo test");
-  allowed("CI=1 just validate");
+  allowed("GREP_COLOR=always grep foo bar");
   blocked("FOO=bar touch x");
 });
 
@@ -98,10 +98,9 @@ test("blocks unknown verbs (allowlist is closed)", () => {
   blocked("chmod +x foo");
 });
 
-test("python/node are allowed verbs (validation may use them) — a known tradeoff", () => {
-  // Documented gap: an allowed interpreter can still write via its own code.
-  // We accept this; the allowlist stops the *shell* write path, and these are
-  // legitimately needed to run validation scripts.
-  allowed("python3 run_tests.py");
-  allowed("node --test");
+test("blocks interpreters that could execute/write (python/node) — read-only only", () => {
+  // These run arbitrary code; the orchestrator is read-only, so they're out.
+  blocked("python3 run_tests.py");
+  blocked("node --test");
+  blocked("sh -c 'echo hi'");
 });
