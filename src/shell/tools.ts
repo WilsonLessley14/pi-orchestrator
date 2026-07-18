@@ -84,6 +84,11 @@ export function registerAll(pi: ExtensionAPI): void {
       () => ({
         render: (width: number) =>
           renderWidgetPanels(state, spec.checkpoints, outcomes, info, atMs, width, activity),
+        // pi's Component requires invalidate() — called on theme change / forced
+        // re-render. Our render is stateless (recomputed from the snapshot each
+        // call), so there's no cache to drop; a no-op satisfies the contract.
+        // (The real pi-tui type surfaced this: our old factory omitted it.)
+        invalidate: () => {},
       }),
       { placement: "aboveEditor" },
     );

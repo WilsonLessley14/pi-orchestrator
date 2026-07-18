@@ -1,5 +1,15 @@
 // Pure. JSONL codec for pi --mode rpc traffic. Framing rules per pi's rpc
 // docs: strict \n delimiter, tolerate trailing \r, never throw on garbage.
+//
+// Field names are checked against pi's REAL types: the streamed agent events
+// are typed AgentSessionEvent (from @earendil-works/pi-coding-agent, a
+// type-only devDep, erased at runtime). Narrowing through that type means a
+// wrong field name (e.g. `tool` instead of `toolName`) or a nonexistent
+// variant is a COMPILE error — the class of bug that caused three prod hangs
+// (toolName, willRetry, agent_settled). extension_error and response are
+// RPC-frame events, NOT AgentSessionEvent, so they stay hand-parsed below.
+
+import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 
 // Event field names match pi's agent runtime verbatim (passed through raw in
 // rpc-mode.ts, no renaming): tool events use `toolName`/`toolCallId` and the
@@ -54,49 +64,15 @@ export function parseEventLine(line: string): BuilderEvent | null {
   const type = rec.type;
   if (typeof type !== "string") return null;
 
+  // The AgentSessionEvent family (agent_*, tool_execution_*, message_*, …). We
+  // narrow the untrusted record to the REAL union so field reads are compiler-
+  // checked, then still guard VALUES (the wire is untrusted — a partial line
+  // could omit or lie about a field). A wrong field name here fails to compile.
+  const sessionEvent = tryAgentSessionEvent(rec, type);
+  if (sessionEvent !== undefined) return sessionEvent;
+
+  // RPC-frame events (NOT AgentSessionEvent) — hand-parsed.
   switch (type) {
-    case "agent_start":
-      return { kind: "agent_start" };
-
-    case "agent_end": {
-      // willRetry:true means pi will auto-retry (e.g. after overflow
-      // compaction) — the turn is NOT done. Default false when absent.
-      const willRetry = rec.willRetry === true;
-      return { kind: "agent_end", willRetry };
-    }
-
-    case "agent_settled":
-      // The whole turn has settled; pi will not auto-continue. This is the
-      // real "done" signal.
-      return { kind: "agent_settled" };
-
-    case "tool_execution_start": {
-      // pi's wire field is `toolName` (not `tool`). Reading `tool` here was
-      // the churn bug: every builder tool call parsed to null and got dropped,
-      // so the digest reported "Tools: none invoked" while files were written.
-      const tool = typeof rec.toolName === "string" ? rec.toolName : undefined;
-      if (tool === undefined) return null;
-      return { kind: "tool_execution_start", tool, args: rec.args };
-    }
-
-    case "tool_execution_end": {
-      const tool = typeof rec.toolName === "string" ? rec.toolName : undefined;
-      if (tool === undefined) return null;
-      const isError = rec.isError === true;
-      return { kind: "tool_execution_end", tool, isError, result: rec.result };
-    }
-
-    case "message_update": {
-      // pi nests streamed text under assistantMessageEvent.delta. Only
-      // text_delta is the builder's actual reply — thinking_delta and
-      // toolcall_delta also carry `delta`, but folding those into the digest's
-      // "Final message" buried the real output under the builder's inner
-      // monologue (a major source of orchestrator churn). Ignore all but text.
-      const ev = rec.assistantMessageEvent as { type?: unknown; delta?: unknown } | undefined;
-      const text = ev?.type === "text_delta" && typeof ev.delta === "string" ? ev.delta : "";
-      return { kind: "message_update", text };
-    }
-
     case "extension_error": {
       const message = typeof rec.message === "string" ? rec.message : "unknown extension error";
       return { kind: "extension_error", message };
@@ -115,6 +91,72 @@ export function parseEventLine(line: string): BuilderEvent | null {
     default:
       return null;
   }
+}
+
+// Narrow an untrusted wire record to our internal event IF it is one of the
+// AgentSessionEvent variants we track; returns undefined for anything else
+// (so the caller can try the RPC-frame parsers). `type` is passed in already
+// validated as a string.
+//
+// The record is viewed AS the real AgentSessionEvent union, so every field
+// access below (e.type, e.toolName, e.willRetry, e.assistantMessageEvent…) is
+// checked by tsc against pi's published types. Value-level guards remain
+// because the wire is untrusted, but a misspelled field or a variant that
+// doesn't exist in the real union is now a compile error.
+function tryAgentSessionEvent(rec: Record<string, unknown>, type: string): BuilderEvent | null | undefined {
+  const e = rec as unknown as AgentSessionEvent;
+  switch (type) {
+    case "agent_start":
+      return { kind: "agent_start" };
+
+    case "agent_end":
+      // willRetry:true means pi will auto-retry (e.g. after overflow
+      // compaction) — the turn is NOT done. Guard the value (default false).
+      return { kind: "agent_end", willRetry: readAgentEndWillRetry(e) };
+
+    case "agent_settled":
+      // The whole turn has settled; pi will not auto-continue — the real
+      // "done" signal.
+      return { kind: "agent_settled" };
+
+    case "tool_execution_start": {
+      // Real field is `toolName` (checked by the AgentSessionEvent view). The
+      // old codec read `tool`, dropping every tool call ("Tools: none invoked"
+      // while files were written).
+      if (e.type !== "tool_execution_start") return null;
+      const tool = typeof e.toolName === "string" ? e.toolName : undefined;
+      if (tool === undefined) return null;
+      return { kind: "tool_execution_start", tool, args: e.args };
+    }
+
+    case "tool_execution_end": {
+      if (e.type !== "tool_execution_end") return null;
+      const tool = typeof e.toolName === "string" ? e.toolName : undefined;
+      if (tool === undefined) return null;
+      const isError = e.isError === true;
+      return { kind: "tool_execution_end", tool, isError, result: e.result };
+    }
+
+    case "message_update": {
+      if (e.type !== "message_update") return null;
+      // Streamed text lives in assistantMessageEvent. Only text_delta is the
+      // builder's actual reply — thinking_delta/toolcall_delta also carry a
+      // `delta`, but folding those into the digest buried real output under
+      // inner monologue (a major source of orchestrator churn).
+      const ame = e.assistantMessageEvent;
+      const text = ame?.type === "text_delta" && typeof ame.delta === "string" ? ame.delta : "";
+      return { kind: "message_update", text };
+    }
+
+    default:
+      return undefined; // not an event we track here; try RPC-frame parsers
+  }
+}
+
+// Read willRetry off an agent_end event with a value guard. Narrowed to the
+// agent_end variant so tsc confirms willRetry is a real field of it.
+function readAgentEndWillRetry(e: AgentSessionEvent): boolean {
+  return e.type === "agent_end" && e.willRetry === true;
 }
 
 // Command → single JSON line (no trailing newline). pi's RPC uses `type` as

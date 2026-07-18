@@ -1,0 +1,22 @@
+{"type":"agent_start"}
+{"type":"turn_start"}
+{"type":"message_start","message":{"role":"assistant","content":[]}}
+{"type":"message_update","message":{"role":"assistant"},"assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"let me read the cargo manifest first"}}
+{"type":"message_update","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"Reading the project layout."}}
+{"type":"tool_execution_start","toolCallId":"call_1","toolName":"read","args":{"path":"Cargo.toml"}}
+{"type":"tool_execution_end","toolCallId":"call_1","toolName":"read","result":"[package]\nname = \"kanban\"","isError":false}
+{"type":"tool_execution_start","toolCallId":"call_2","toolName":"write","args":{"path":"src/core/mod.rs"}}
+{"type":"tool_execution_end","toolCallId":"call_2","toolName":"write","result":{"path":"src/core/mod.rs"},"isError":false}
+{"type":"tool_execution_start","toolCallId":"call_3","toolName":"bash","args":{"command":"cargo check"}}
+{"type":"tool_execution_end","toolCallId":"call_3","toolName":"bash","result":"Finished dev","isError":false}
+{"type":"message_update","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta","contentIndex":2,"delta":" Module tree wired; cargo check passes."}}
+{"type":"turn_end","message":{"role":"assistant"},"toolResults":[]}
+{"type":"compaction_start","reason":"overflow"}
+{"type":"compaction_end","reason":"overflow","result":{"tokensSaved":40000},"aborted":false,"willRetry":true}
+{"type":"agent_end","messages":[],"willRetry":true}
+{"type":"agent_start"}
+{"type":"tool_execution_start","toolCallId":"call_4","toolName":"bash","args":{"command":"cargo test"}}
+{"type":"tool_execution_end","toolCallId":"call_4","toolName":"bash","result":"test result: ok","isError":false}
+{"type":"message_update","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" All tests pass."}}
+{"type":"agent_end","messages":[],"willRetry":false}
+{"type":"agent_settled"}
