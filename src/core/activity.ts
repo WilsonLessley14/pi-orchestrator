@@ -17,6 +17,12 @@ export interface BuilderActivity {
   recent: ToolEntry[];
   /** Rolling tail of the builder's streamed reply text (not thinking). */
   textTail: string;
+  /**
+   * Input tokens from the builder's most recent completed message (usage.input)
+   * — its current context occupancy. Divided by the model's contextWindow to
+   * show "ctx %". Undefined until the first message completes.
+   */
+  lastInputTokens?: number;
 }
 
 const FILE_ARG_KEYS = ["path", "file_path", "filePath", "file"];
@@ -47,7 +53,11 @@ export function foldActivity(
   tailBudget = 600,
   maxRecent = MAX_RECENT,
 ): BuilderActivity {
-  const next: BuilderActivity = { recent: prev.recent, textTail: prev.textTail };
+  const next: BuilderActivity = {
+    recent: prev.recent,
+    textTail: prev.textTail,
+    lastInputTokens: prev.lastInputTokens,
+  };
 
   switch (event.kind) {
     case "tool_execution_start": {
@@ -56,6 +66,10 @@ export function foldActivity(
       next.recent = [...prev.recent, entry].slice(-maxRecent);
       break;
     }
+    case "usage":
+      // Builder's current context occupancy (input tokens of its last message).
+      next.lastInputTokens = event.inputTokens;
+      break;
     case "message_update": {
       // rpc.ts already restricts message_update text to text_delta (reply,
       // not thinking), so this tail is the builder's actual output.

@@ -96,6 +96,23 @@ test("ages recompute against the passed clock (so a repaint makes them tick)", (
   assert.match(at10s, /\(10s\)/);
 });
 
+test("usage event records lastInputTokens (builder context occupancy)", () => {
+  let a = emptyActivity(0);
+  assert.equal(a.lastInputTokens, undefined);
+  a = foldActivity(a, { kind: "usage", inputTokens: 30140 }, 100);
+  assert.equal(a.lastInputTokens, 30140);
+  // a later message updates it
+  a = foldActivity(a, { kind: "usage", inputTokens: 31000 }, 200);
+  assert.equal(a.lastInputTokens, 31000);
+});
+
+test("lastInputTokens survives agent_start (context carries across turns)", () => {
+  let a = emptyActivity(0);
+  a = foldActivity(a, { kind: "usage", inputTokens: 30000 }, 10);
+  a = foldActivity(a, { kind: "agent_start" }, 20);
+  assert.equal(a.lastInputTokens, 30000);
+});
+
 test("foldActivity tolerates all event kinds", () => {
   const events: BuilderEvent[] = [
     { kind: "agent_start" },
@@ -103,6 +120,8 @@ test("foldActivity tolerates all event kinds", () => {
     { kind: "tool_execution_start", tool: "t", args: {} },
     { kind: "tool_execution_end", tool: "t", isError: false },
     { kind: "message_update", text: "x" },
+    { kind: "usage", inputTokens: 100 },
+    { kind: "agent_settled" },
     { kind: "extension_error", message: "e" },
     { kind: "response", id: "1", command: "get_state", success: true },
   ];
