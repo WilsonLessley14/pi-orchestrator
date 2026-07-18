@@ -7,13 +7,29 @@ deterministically at every checkpoint.
 
 - **Architecture & rationale**: [PLAN.md](PLAN.md)
 - **Spec grammar** (hand to your planning model verbatim): [SPEC_FORMAT.md](SPEC_FORMAT.md)
+- **Domain format** (the living project-boundary doc): [DOMAIN_FORMAT.md](DOMAIN_FORMAT.md)
+- **This project's own domain** (dogfooded): [DOMAIN.md](DOMAIN.md)
 - **Implementation spec** (this repo, dogfooded): [specs/bootstrap.md](specs/bootstrap.md)
+
+## Authoring a spec
+
+Specs draw the boundary for work an implementation agent completes. The
+`start-session` skill drafts one for you, domain-first:
+
+```
+/start-session spec
+```
+
+It reads `DOMAIN.md` (the project's living purpose/contracts/testing
+boundary), drafts a full spec that references the domain and proposes any
+changes to it, then refines section by section and lint-checks the result.
+Greenfield projects establish `DOMAIN.md` first.
 
 ## Usage sketch
 
 ```sh
 lint-spec specs/my-feature.md   # stage-1 validation, same parser the extension uses
-pi-orchestrator-setup           # symlink extension + spec-review skill into ~/.pi/agent
+pi-orchestrator-setup           # symlink extension + skills into ~/.pi/agent
 pi                              # drive the orchestrator interactively; /spec-check, builder_* tools
 ```
 

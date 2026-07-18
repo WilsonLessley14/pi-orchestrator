@@ -50,12 +50,37 @@ Rules enforced by the parser:
 - Put anything the builder needs across all checkpoints (conventions,
   constraints, style) in `## Context`, not repeated per checkpoint.
 
+## The domain reference (convention, not grammar)
+
+A project's boundary — its purpose, contracts, and testing commitments —
+lives in a living `DOMAIN.md` at the project root (see `DOMAIN_FORMAT.md`),
+not in the spec. The spec *references* it and lists any changes the work
+implies, so the implementation agent gets the boundary for free without the
+spec restating it.
+
+By convention, `## Context` opens with two lines:
+
+```
+Domain: ./DOMAIN.md
+Proposed domain changes:
+- <each delta to DOMAIN.md this work implies, or "none">
+```
+
+The parser does not enforce these (Context is free prose), but the
+`/start-session spec` workflow always writes them, and lint-passing specs
+authored that way will have them. If the project has no `DOMAIN.md` yet,
+establish it first — a spec against an undefined boundary is just a task list.
+
 ## Example
 
 ```markdown
 # Spec: add-retry-to-fetcher
 
 ## Context
+Domain: ./DOMAIN.md
+Proposed domain changes:
+- Surfaces new contract: decide(attempt, errorKind) in src/core/retry.ts
+
 TypeScript, functional core / imperative shell. No new dependencies.
 
 ## Checkpoint: 1-retry-core
