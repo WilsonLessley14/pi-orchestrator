@@ -13,15 +13,19 @@ the builder implements, you decide whether it actually did.
 
 The spec path is given as the argument: `/implement PATH/TO/SPEC`.
 
-## The two roles
+## The three roles
 
 - **Builder** — implements a single checkpoint's requirements. You reach it
   only through the `builder_*` tools. It has not seen the spec or this
   session; everything it knows about a checkpoint, you send it.
-- **You (orchestrator/validator)** — read the spec, drive the builder one
-  checkpoint at a time, run each checkpoint's validation commands yourself,
-  and decide advance / remediate / stop. You hold the plan; the builder holds
-  a single task.
+- **Reviewer** — a fresh agent that checks a built checkpoint: runs its
+  validation, judges the result, makes a minor fix if trivial, reports
+  PASS/FAIL. You reach it through `reviewer_run`. It runs validation so you
+  don't have to.
+- **You (orchestrator)** — read the spec, drive builder → reviewer for each
+  checkpoint, and decide advance / remediate / stop based on the reviewer's
+  verdict. You hold the plan; the builder holds a single task; the reviewer
+  judges the result. You do not implement and you do not run validation.
 
 ## The tools you use
 
@@ -45,9 +49,15 @@ and not as slash commands:
   step.
 - **`builder_kill()`** — hard reset. The next `builder_run` starts a fresh
   builder session. Use when a session is wedged or you want a clean slate.
+- **`reviewer_run(checkpoint_id)`** — hand a built checkpoint to a fresh
+  **reviewer** agent. The reviewer runs that checkpoint's validation commands
+  itself, judges the result, may make a MINOR fix (bounded by an edit budget),
+  and reports PASS/FAIL with findings. **This is how validation happens — you
+  do NOT run validation yourself.** Blocks until the reviewer finishes or is
+  aborted (timeout, or edit-budget exceeded).
 
-You also run each checkpoint's validation commands with your **ordinary bash
-tool** — the extension does not run them for you; validating is your job.
+You do **not** run validation with bash. The reviewer runs it. Your bash is for
+read-only diagnosis only (inspecting files, git status) if you need it.
 
 (There is also a `/spec-check` slash command, but that is for a *human* to
 pre-validate a spec interactively — you cannot call it. Use `spec_load`.)
@@ -81,19 +91,21 @@ When you see it:
    Checkpoints run in the order `spec_load` returned them (document order).
 
 3. **For each checkpoint, in order:**
-   a. `builder_run(checkpoint_id)`. Pass `context_files` if the checkpoint's
+   a. **Build.** `builder_run(checkpoint_id)`. Pass `context_files` if the
       requirements clearly depend on specific files. Read the returned digest.
-   b. **Validate.** Run that checkpoint's `### Validation` commands yourself,
-      via your bash tool, from the repo root. Each must exit 0.
-   c. **Judge:**
-      - **All pass →** the checkpoint is done. Advance to the next one.
-      - **Any fail →** do not advance. Read the failure, then
-        `builder_message("<specific correction: what failed, expected vs
-        actual, which requirement>")` and re-validate. Give the builder
-        concrete, actionable feedback — not "it failed."
-   d. If the same checkpoint fails validation repeatedly (roughly 2–3 rounds)
-      without progress, stop and surface it to the human. Do not loop forever,
-      and do not fake progress by advancing an unvalidated checkpoint.
+   b. **Review.** `reviewer_run(checkpoint_id)`. The reviewer runs the
+      checkpoint's validation itself, judges it, may make a minor fix, and
+      reports PASS or FAIL with findings. You do NOT run validation yourself.
+   c. **Judge the reviewer's verdict:**
+      - **PASS →** the checkpoint is done. Advance to the next one.
+      - **FAIL →** do not advance. Take the reviewer's findings and
+        `builder_message("<the reviewer's specific findings: what failed,
+        expected vs actual, which requirement>")`, then `reviewer_run` again.
+      - **Reviewer aborted (edit budget exceeded) →** the needed fix was too big
+        for the reviewer; send it back to the builder with the findings.
+   d. If a checkpoint keeps failing review (roughly 2–3 rounds) without
+      progress, stop and surface it to the human. Do not loop forever, and do
+      not advance an unreviewed/failed checkpoint.
 
 4. **Done.** When every checkpoint has passed its validation, report: which
    checkpoints completed, and anything the human should double-check
