@@ -11,6 +11,16 @@ export interface ExtensionAPI {
   appendEntry(customType: string, data: unknown): void;
 }
 
+// A tool's execute() must return this shape — `content` is what the LLM
+// reads (and what pi's TUI renders), `details` carries structured data.
+// Throw from execute() to signal an error (pi sets isError and reports it).
+export interface ToolResult {
+  content: { type: "text"; text: string }[];
+  details?: Record<string, unknown>;
+  isError?: boolean;
+  terminate?: boolean;
+}
+
 export interface ToolDefinition {
   name: string;
   label: string;
@@ -22,7 +32,7 @@ export interface ToolDefinition {
     signal: AbortSignal,
     onUpdate: (update: unknown) => void,
     ctx: ExtensionContext,
-  ): Promise<unknown>;
+  ): Promise<ToolResult>;
 }
 
 export interface CommandOptions {

@@ -1,12 +1,15 @@
-// Imperative shell. Registers the spec_load + four builder tools, the
-// /spec-check human command, and keeps
-// the TUI widget in sync by calling ctx.ui.setWidget(renderWidget(...)) on
-// every state transition. Checkpoint outcomes are persisted with
-// pi.appendEntry (the audit trail — no other logging).
+// Imperative shell. Registers the spec_load + four builder tools and the
+// /spec-check human command, and keeps the TUI widget in sync by calling
+// ctx.ui.setWidget(renderWidget(...)) on every state transition. Checkpoint
+// outcomes are persisted with pi.appendEntry (the audit trail).
+//
+// Every tool's execute() returns the pi ToolResult shape via toolResult():
+// { content: [{ type: "text", text }], details }. Returning a bare object
+// crashes pi's result renderer.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext } from "../pi-types.ts";
+import type { ExtensionAPI, ExtensionContext, ExtensionCommandContext, ToolResult } from "../pi-types.ts";
 import { parseSpec, type Spec, type Checkpoint } from "../core/spec.ts";
 import { transition, type RunState } from "../core/state.ts";
 import { decide, type FailureKind } from "../core/policy.ts";
@@ -16,6 +19,13 @@ import { createBuilder, ProcessExitedError, TimeoutError, type BuilderHandle } f
 import type { BuilderEvent } from "../core/rpc.ts";
 
 const BUILDER_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes per tranche
+
+// Build the tool-result shape pi requires: `text` is what the LLM reads and
+// what the TUI renders; `details` carries the structured payload. Returning a
+// bare object instead crashes pi's result renderer.
+function toolResult(text: string, details?: Record<string, unknown>): ToolResult {
+  return { content: [{ type: "text", text }], details };
+}
 
 interface RunContext {
   spec: Spec;
@@ -132,7 +142,10 @@ export function registerAll(pi: ExtensionAPI): void {
       const result = await runCheckpoint(run, checkpoint, task, ctx);
       run.state = transition(run.state, { kind: "builder_claimed_done" });
       await refreshWidget(run, ctx);
-      return { digest: result.digestText };
+      return toolResult(
+        `Builder finished checkpoint "${checkpoint.id}". Now run its validation commands to accept or remediate.\n\n${result.digestText}`,
+        { checkpointId: checkpoint.id, digest: result.digestText },
+      );
     },
   });
 
@@ -151,7 +164,8 @@ export function registerAll(pi: ExtensionAPI): void {
       await run.builder.send(p.text);
       const events = await run.builder.waitForEnd(BUILDER_TIMEOUT_MS);
       await refreshWidget(run, ctx);
-      return { digest: digest(events) };
+      const d = digest(events);
+      return toolResult(`Builder responded. Re-run validation.\n\n${d}`, { digest: d });
     },
   });
 
@@ -161,8 +175,11 @@ export function registerAll(pi: ExtensionAPI): void {
     description: "Report whether the builder is alive, its current turn, and context usage.",
     parameters: { type: "object", properties: {} },
     async execute(_toolCallId, _params, _signal, _onUpdate, _ctx) {
-      if (!run) return { alive: false };
-      return builderInfo(run.builder);
+      const info = run ? await builderInfo(run.builder) : { alive: false };
+      const text = info.alive
+        ? `Builder alive${info.turn !== undefined ? `, turn ${info.turn}` : ""}${info.contextPct !== undefined ? `, ctx ${info.contextPct}%` : ""}.`
+        : "Builder not running.";
+      return toolResult(text, { ...info });
     },
   });
 
@@ -172,10 +189,10 @@ export function registerAll(pi: ExtensionAPI): void {
     description: "Hard-reset the builder. The next builder_run starts a fresh session.",
     parameters: { type: "object", properties: {} },
     async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
-      if (!run) return { ok: true };
+      if (!run) return toolResult("No active run; nothing to kill.");
       await run.builder.kill();
       await refreshWidget(run, ctx);
-      return { ok: true };
+      return toolResult("Builder killed. The next builder_run starts a fresh session.");
     },
   });
 
@@ -237,22 +254,22 @@ export function registerAll(pi: ExtensionAPI): void {
       const res = await loadSpec(p.path.trim(), ctx);
       if (!res.ok) {
         if ("violations" in res) {
-          return {
-            loaded: false,
-            violations: res.violations.map((v) => `${res.path}:${v.line}: ${v.message}`),
-          };
+          const lines = res.violations.map((v) => `  ${res.path}:${v.line}: ${v.message}`);
+          return toolResult(
+            `Spec NOT loaded — ${res.violations.length} grammar violation(s). Fix the spec before running:\n${lines.join("\n")}`,
+            { loaded: false, violations: lines },
+          );
         }
-        return { loaded: false, error: res.error };
+        return toolResult(`Spec NOT loaded: ${res.error}`, { loaded: false, error: res.error });
       }
-      return {
-        loaded: true,
-        name: res.name,
-        checkpoints: res.checkpoints.map((c) => ({
-          id: c.id,
-          goal: c.goal,
-          validation: c.validation,
-        })),
-      };
+      const checkpoints = res.checkpoints.map((c) => ({ id: c.id, goal: c.goal, validation: c.validation }));
+      const rendered = checkpoints
+        .map((c, i) => `${i + 1}. ${c.id} — ${c.goal}\n   validation:\n${c.validation.map((v) => `     $ ${v}`).join("\n")}`)
+        .join("\n");
+      return toolResult(
+        `Loaded "${res.name}" — ${checkpoints.length} checkpoint(s). Run them in order; run each one's validation commands to accept it.\n\n${rendered}`,
+        { loaded: true, name: res.name, checkpoints },
+      );
     },
   });
 
