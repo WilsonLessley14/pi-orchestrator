@@ -9,8 +9,8 @@ const happyPath: BuilderEvent[] = [
   { kind: "tool_execution_end", tool: "write_file", isError: false },
   { kind: "tool_execution_start", tool: "bash", args: { cmd: "node --test" } },
   { kind: "tool_execution_end", tool: "bash", isError: false },
-  { kind: "message_update", text: "Implemented retry logic and " },
-  { kind: "message_update", text: "all tests pass." },
+  { kind: "message_update", text: "Implemented retry logic and ", thinking: "" },
+  { kind: "message_update", text: "all tests pass.", thinking: "" },
   { kind: "agent_end", willRetry: false },
 ];
 
@@ -37,7 +37,7 @@ test("includes the concatenated final assistant message", () => {
 });
 
 test("truncates the final message to the given budget", () => {
-  const events: BuilderEvent[] = [{ kind: "message_update", text: "x".repeat(1000) }];
+  const events: BuilderEvent[] = [{ kind: "message_update", text: "x".repeat(1000), thinking: "" }];
   const out = digest(events, 50);
   assert.match(out, /Final message: x{50}…/);
 });

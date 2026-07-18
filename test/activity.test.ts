@@ -46,8 +46,8 @@ test("a tool with no file arg shows just the tool name", () => {
 
 test("message_update text accumulates into the tail (capped)", () => {
   let a = emptyActivity(0);
-  a = foldActivity(a, { kind: "message_update", text: "x".repeat(1000) }, 10, 50);
-  a = foldActivity(a, { kind: "message_update", text: "TAILEND" }, 20, 50);
+  a = foldActivity(a, { kind: "message_update", text: "x".repeat(1000), thinking: "" }, 10, 50);
+  a = foldActivity(a, { kind: "message_update", text: "TAILEND", thinking: "" }, 20, 50);
   assert.equal(a.textTail.length, 50);
   assert.ok(a.textTail.endsWith("TAILEND"));
 });
@@ -55,7 +55,7 @@ test("message_update text accumulates into the tail (capped)", () => {
 test("agent_start clears the text tail but KEEPS the tool log (rolls across turns)", () => {
   let a = emptyActivity(0);
   a = foldActivity(a, { kind: "tool_execution_start", tool: "write", args: { path: "a.rs" } }, 10);
-  a = foldActivity(a, { kind: "message_update", text: "some reply" }, 20);
+  a = foldActivity(a, { kind: "message_update", text: "some reply", thinking: "" }, 20);
   a = foldActivity(a, { kind: "agent_start" }, 30);
   assert.equal(a.textTail, "");
   assert.equal(a.recent.length, 1); // history preserved
@@ -74,7 +74,7 @@ test("renderActivity shows recent tool calls, oldest first, then the text tail",
   let a = emptyActivity(0);
   a = foldActivity(a, { kind: "tool_execution_start", tool: "read", args: { path: "Cargo.toml" } }, 100);
   a = foldActivity(a, { kind: "tool_execution_start", tool: "write", args: { path: "src/lib.rs" } }, 200);
-  a = foldActivity(a, { kind: "message_update", text: "wiring the module tree" }, 300);
+  a = foldActivity(a, { kind: "message_update", text: "wiring the module tree", thinking: "" }, 300);
   const lines = renderActivity(a, 300);
   const readIdx = lines.findIndex((l) => l.includes("read Cargo.toml"));
   const writeIdx = lines.findIndex((l) => l.includes("write src/lib.rs"));
@@ -119,7 +119,7 @@ test("foldActivity tolerates all event kinds", () => {
     { kind: "agent_end", willRetry: false },
     { kind: "tool_execution_start", tool: "t", args: {} },
     { kind: "tool_execution_end", tool: "t", isError: false },
-    { kind: "message_update", text: "x" },
+    { kind: "message_update", text: "x", thinking: "" },
     { kind: "usage", inputTokens: 100 },
     { kind: "agent_settled" },
     { kind: "extension_error", message: "e" },

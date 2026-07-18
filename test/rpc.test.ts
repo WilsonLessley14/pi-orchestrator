@@ -52,19 +52,19 @@ test("parses tool_execution_end success and failure (with result)", () => {
   assert.deepEqual(fail, { kind: "tool_execution_end", tool: "bash", isError: true, result: undefined });
 });
 
-test("parses message_update (text from nested assistantMessageEvent.delta)", () => {
+test("parses message_update text_delta as reply text (thinking empty)", () => {
   const ev = parseEventLine('{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"hello"}}');
-  assert.deepEqual(ev, { kind: "message_update", text: "hello" });
+  assert.deepEqual(ev, { kind: "message_update", text: "hello", thinking: "" });
 });
 
-test("message_update ignores thinking_delta (only text_delta counts as reply)", () => {
+test("parses message_update thinking_delta as thinking (text empty)", () => {
   const ev = parseEventLine('{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"hmm"}}');
-  assert.deepEqual(ev, { kind: "message_update", text: "" });
+  assert.deepEqual(ev, { kind: "message_update", text: "", thinking: "hmm" });
 });
 
-test("message_update with no delta yields empty text", () => {
+test("message_update with no delta yields empty text + thinking", () => {
   const ev = parseEventLine('{"type":"message_update","assistantMessageEvent":{"type":"thinking_start"}}');
-  assert.deepEqual(ev, { kind: "message_update", text: "" });
+  assert.deepEqual(ev, { kind: "message_update", text: "", thinking: "" });
 });
 
 test("parses extension_error", () => {

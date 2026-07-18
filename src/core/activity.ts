@@ -15,8 +15,11 @@ export interface ToolEntry {
 export interface BuilderActivity {
   /** Rolling ring buffer of recent tool invocations, oldest first. */
   recent: ToolEntry[];
-  /** Rolling tail of the builder's streamed reply text (not thinking). */
+  /** Rolling tail of the agent's streamed reply text (not thinking). */
   textTail: string;
+  /** Rolling tail of the agent's streamed THINKING text — shown in the widget's
+   * thinking region so you can follow along loosely. Never in the digest. */
+  thinkingTail: string;
   /**
    * Input tokens from the builder's most recent completed message (usage.input)
    * — its current context occupancy. Divided by the model's contextWindow to
@@ -28,6 +31,8 @@ export interface BuilderActivity {
 const FILE_ARG_KEYS = ["path", "file_path", "filePath", "file"];
 // How many recent tool entries to keep. The widget shows at most this many.
 const MAX_RECENT = 5;
+// Cap the thinking tail (it can stream a lot); we only show the last few lines.
+const THINKING_BUDGET = 1200;
 
 function extractFilePath(args: unknown): string | undefined {
   if (typeof args !== "object" || args === null) return undefined;
@@ -40,7 +45,7 @@ function extractFilePath(args: unknown): string | undefined {
 }
 
 export function emptyActivity(_nowMs: number): BuilderActivity {
-  return { recent: [], textTail: "" };
+  return { recent: [], textTail: "", thinkingTail: "" };
 }
 
 // Fold one event into the activity snapshot. Pure — returns a new object,
@@ -56,6 +61,7 @@ export function foldActivity(
   const next: BuilderActivity = {
     recent: prev.recent,
     textTail: prev.textTail,
+    thinkingTail: prev.thinkingTail,
     lastInputTokens: prev.lastInputTokens,
   };
 
@@ -71,8 +77,11 @@ export function foldActivity(
       next.lastInputTokens = event.inputTokens;
       break;
     case "message_update": {
-      // rpc.ts already restricts message_update text to text_delta (reply,
-      // not thinking), so this tail is the builder's actual output.
+      // text = reply (digest); thinking = reasoning (widget region only).
+      if (event.thinking) {
+        const t = prev.thinkingTail + event.thinking;
+        next.thinkingTail = t.length > THINKING_BUDGET ? t.slice(-THINKING_BUDGET) : t;
+      }
       if (event.text) {
         const combined = prev.textTail + event.text;
         next.textTail = combined.length > tailBudget ? combined.slice(-tailBudget) : combined;
@@ -80,9 +89,10 @@ export function foldActivity(
       break;
     }
     case "agent_start":
-      // New turn: clear the streamed-text tail, but KEEP the recent tool
-      // history so the log rolls across turns rather than blanking each turn.
+      // New turn: clear the streamed text + thinking tails, but KEEP the recent
+      // tool history so the log rolls across turns rather than blanking each.
       next.textTail = "";
+      next.thinkingTail = "";
       break;
     default:
       break;
@@ -91,9 +101,9 @@ export function foldActivity(
   return next;
 }
 
-// Render the activity into widget lines (pure). Returns [] when there's nothing
-// to show yet. `nowMs` is the current clock so each entry's age is recomputed
-// on every paint — a periodic repaint makes the "(Ns)" ages tick.
+// Render the activity into widget lines (pure). `nowMs` is the current clock so
+// each entry's age is recomputed on every paint (a periodic repaint makes the
+// "(Ns)" ages tick). Free-form (unbounded) — used for the /inspect dump.
 export function renderActivity(
   activity: BuilderActivity,
   nowMs: number,
@@ -101,21 +111,55 @@ export function renderActivity(
   tailWidth = 44,
 ): string[] {
   const lines: string[] = [];
-
   for (const entry of activity.recent) {
-    const target = entry.file ? ` ${entry.file}` : "";
-    const ago = Math.max(0, Math.floor((nowMs - entry.atMs) / 1000));
-    lines.push(`  ▸ ${entry.tool}${target}  (${ago}s)`);
+    lines.push(toolLine(entry, nowMs));
   }
-
   const tail = activity.textTail.trim();
   if (tail) {
-    // A short tail of the builder's streamed reply, wrapped, below the tool log.
-    const wrapped = wrap(tail, tailWidth).slice(-tailLines);
-    for (const w of wrapped) lines.push(`  ${w}`);
+    for (const w of wrap(tail, tailWidth).slice(-tailLines)) lines.push(`  ${w}`);
+  }
+  return lines;
+}
+
+function toolLine(entry: ToolEntry, nowMs: number): string {
+  const target = entry.file ? ` ${entry.file}` : "";
+  const ago = Math.max(0, Math.floor((nowMs - entry.atMs) / 1000));
+  return `  ▸ ${entry.tool}${target}  (${ago}s)`;
+}
+
+// Render an agent's activity into a FIXED-HEIGHT body for its panel: the top
+// region is the recent tool log; the bottom `thinkingLines` are a dedicated
+// "thinking" region (the last few lines of the model's reasoning, so you can
+// follow along loosely), separated by a subtle divider. Padded/truncated to
+// exactly `bodyHeight` lines so all panels line up at a fixed height.
+export function renderActivityFixed(
+  activity: BuilderActivity,
+  nowMs: number,
+  bodyHeight: number,
+  contentWidth: number,
+  thinkingLines = 4,
+): string[] {
+  // Reserve the bottom region for thinking (+1 divider line). The rest is tools.
+  const think = Math.max(0, Math.min(thinkingLines, bodyHeight - 2));
+  const toolRegion = Math.max(0, bodyHeight - think - (think > 0 ? 1 : 0));
+
+  // Tool log: newest entries, capped to the region height.
+  const toolLines = activity.recent.slice(-toolRegion).map((e) => toolLine(e, nowMs));
+  while (toolLines.length < toolRegion) toolLines.push("");
+
+  const out = [...toolLines];
+
+  if (think > 0) {
+    out.push("  ┄ thinking ┄");
+    const t = activity.thinkingTail.trim();
+    const wrapped = t ? wrap(t, contentWidth - 2).slice(-think) : [];
+    for (let i = 0; i < think; i++) {
+      out.push(wrapped[i] !== undefined ? `  ${wrapped[i]}` : "");
+    }
   }
 
-  return lines;
+  // Exactly bodyHeight lines.
+  return out.slice(0, bodyHeight);
 }
 
 // Minimal greedy word-wrap. Pure, no deps.

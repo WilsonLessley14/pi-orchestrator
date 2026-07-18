@@ -35,7 +35,7 @@ test("footer shows builder liveness, turn, and context usage", () => {
   const builder: BuilderInfo = { alive: true, turn: 2, contextPct: 55 };
 
   const lines = renderWidget(state, checkpoints, outcomes, builder, 0);
-  const footer = lines.at(-1)!;
+  const footer = lines.find((l) => l.includes("builder:"))!;
   assert.match(footer, /builder: alive/);
   assert.match(footer, /turn 2/);
   assert.match(footer, /ctx 55%/);
@@ -48,7 +48,7 @@ test("footer shows not running when builder is dead, omits turn/ctx", () => {
   const builder: BuilderInfo = { alive: false };
 
   const lines = renderWidget(state, checkpoints, outcomes, builder, 0);
-  const footer = lines.at(-1)!;
+  const footer = lines.find((l) => l.includes("builder:"))!;
   assert.match(footer, /builder: not running/);
   assert.doesNotMatch(footer, /turn/);
   assert.doesNotMatch(footer, /ctx/);
