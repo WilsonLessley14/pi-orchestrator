@@ -4,6 +4,7 @@
 
 import type { Checkpoint } from "./spec.ts";
 import type { RunState } from "./state.ts";
+import { renderActivity, type BuilderActivity } from "./activity.ts";
 
 export interface CheckpointOutcome {
   id: string;
@@ -54,6 +55,7 @@ export function renderWidget(
   outcomes: CheckpointOutcome[],
   builder: BuilderInfo,
   nowMs: number,
+  activity?: BuilderActivity,
 ): string[] {
   const outcomeById = new Map(outcomes.map((o) => [o.id, o]));
   const lines: string[] = ["orchestrator"];
@@ -82,6 +84,12 @@ export function renderWidget(
   if (builder.turn !== undefined) parts.push(`turn ${builder.turn}`);
   if (builder.contextPct !== undefined) parts.push(`ctx ${builder.contextPct}%`);
   lines.push(parts.join(" · "));
+
+  // Live activity: current tool/file + a tail of the builder's streamed reply,
+  // shown only while the builder is running and has done something.
+  if (builder.alive && activity) {
+    lines.push(...renderActivity(activity, nowMs));
+  }
 
   return lines;
 }

@@ -15,11 +15,15 @@ import { transition, type RunState } from "../core/state.ts";
 import { decide, type FailureKind } from "../core/policy.ts";
 import { digest } from "../core/digest.ts";
 import { renderWidget, type CheckpointOutcome, type BuilderInfo } from "../core/render.ts";
+import { foldActivity, emptyActivity, type BuilderActivity } from "../core/activity.ts";
 import { createBuilder, ProcessExitedError, TimeoutError, type BuilderHandle } from "./builder.ts";
 import type { BuilderEvent } from "../core/rpc.ts";
 
 const BUILDER_TIMEOUT_MS = 30 * 60 * 1000; // 30 minutes per tranche
 const WIDGET_KEY = "pi-orchestrator";
+// Don't repaint the widget more than this often while events stream — a busy
+// builder emits many deltas per second and we don't need every one on screen.
+const WIDGET_THROTTLE_MS = 250;
 
 // Build the tool-result shape pi requires: `text` is what the LLM reads and
 // what the TUI renders; `details` carries the structured payload. Returning a
@@ -33,6 +37,7 @@ interface RunContext {
   state: RunState;
   outcomes: Map<string, CheckpointOutcome>;
   builder: BuilderHandle;
+  activity: BuilderActivity;
 }
 
 export function registerAll(pi: ExtensionAPI): void {
@@ -50,7 +55,7 @@ export function registerAll(pi: ExtensionAPI): void {
     // this widget; passing only the lines (as we used to) is a no-op.
     ctx.ui.setWidget(
       WIDGET_KEY,
-      renderWidget(r.state, r.spec.checkpoints, outcomesArray(r), info, Date.now()),
+      renderWidget(r.state, r.spec.checkpoints, outcomesArray(r), info, Date.now(), r.activity),
       { placement: "belowEditor" },
     );
   }
@@ -244,7 +249,31 @@ export function registerAll(pi: ExtensionAPI): void {
       state: { kind: "idle" },
       outcomes: new Map(),
       builder,
+      activity: emptyActivity(Date.now()),
     };
+
+    // Live builder view: fold each streamed event into the activity snapshot
+    // and repaint the widget (throttled) so the TUI shows the builder's current
+    // tool/file and streamed text mid-run — not just a post-hoc digest. This is
+    // a pure-data push (no async get_state); events flowing implies alive.
+    let lastPaintMs = 0;
+    builder.onEvent((event) => {
+      const r = run;
+      if (!r) return;
+      const now = Date.now();
+      r.activity = foldActivity(r.activity, event, now);
+      if (now - lastPaintMs < WIDGET_THROTTLE_MS && event.kind !== "agent_end") return;
+      lastPaintMs = now;
+      // Live path has no fresh get_state; turn is filled by the transition-time
+      // refreshWidget. Here we show liveness + the streaming activity.
+      const info: BuilderInfo = { alive: true };
+      ctx.ui.setWidget(
+        WIDGET_KEY,
+        renderWidget(r.state, r.spec.checkpoints, outcomesArray(r), info, now, r.activity),
+        { placement: "belowEditor" },
+      );
+    });
+
     await refreshWidget(run, ctx);
     return { ok: true, name: result.spec.name, checkpoints: result.spec.checkpoints };
   }
