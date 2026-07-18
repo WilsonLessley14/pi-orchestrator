@@ -106,6 +106,27 @@ test("hang scenario: waitForEnd rejects with TimeoutError", async () => {
   });
 });
 
+test("interrupt() unblocks an in-flight waitForEnd on a stuck builder", async () => {
+  // The runaway-loop case: the builder never reaches a terminal event (hang
+  // scenario stands in for a churn loop). A human /inspect calls interrupt(),
+  // which must make waitForEnd resolve early with events-so-far instead of
+  // waiting out the full timeout.
+  await withScenario("hang", async () => {
+    const b = fakeBuilder("hang");
+    await b.start("churn forever");
+    const wait = b.waitForEnd(60000); // long timeout; interrupt should beat it
+    // give the child a moment to emit agent_start, then interrupt
+    await new Promise((r) => setTimeout(r, 100));
+    await b.interrupt();
+    const events = await wait; // resolves (does NOT reject/timeout)
+    assert.ok(Array.isArray(events));
+    assert.ok(events.some((e) => e.kind === "agent_start"));
+    // it resolved WITHOUT a terminal event (that's the point of interrupt)
+    assert.ok(!events.some((e) => e.kind === "agent_settled"));
+    await b.kill();
+  });
+});
+
 test("crash scenario: waitForEnd rejects with ProcessExitedError", async () => {
   await withScenario("crash", async () => {
     const b = fakeBuilder("crash");

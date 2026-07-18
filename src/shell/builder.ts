@@ -29,6 +29,12 @@ export interface BuilderHandle {
    * Returns an unsubscribe fn. Handlers must not throw.
    */
   onEvent(handler: (event: BuilderEvent) => void): () => void;
+  /**
+   * Human interrupt: abort the builder's current turn and make an in-flight
+   * waitForEnd resolve early. Returns the events seen this turn. Used by
+   * /inspect + the f9 shortcut to break a stuck builder.
+   */
+  interrupt(): Promise<BuilderEvent[]>;
   /** Liveness + get_state snapshot. */
   status(): Promise<{ alive: boolean; state?: unknown }>;
   /** Block until agent_end; reject on timeout or process exit. */
@@ -73,6 +79,9 @@ export function createBuilder(opts: SpawnOptions): BuilderHandle {
   let rl: ReturnType<typeof createInterface> | null = null;
   let exited: { code: number | null } | null = null;
   let sinceLastPrompt: BuilderEvent[] = [];
+  // Set by interrupt() to make an in-flight waitForEnd resolve early (a human
+  // hit /inspect). Cleared at the start of each turn (start/send).
+  let interruptRequested = false;
   const pendingResponses = new Map<string, (ev: Extract<BuilderEvent, { kind: "response" }>) => void>();
   const eventSubscribers = new Set<(event: BuilderEvent) => void>();
 
@@ -124,11 +133,13 @@ export function createBuilder(opts: SpawnOptions): BuilderHandle {
 
   async function start(task: string): Promise<void> {
     sinceLastPrompt = [];
+    interruptRequested = false;
     write({ kind: "prompt", id: randomUUID(), text: task });
   }
 
   async function send(text: string): Promise<void> {
     sinceLastPrompt = [];
+    interruptRequested = false;
     // Use `prompt`, NOT `steer`. In pi's RPC, `steer` interrupts an
     // *in-progress* turn and is a no-op when the builder is idle. Every caller
     // of send() (remediation, follow-up) targets an idle builder — its prior
@@ -136,6 +147,18 @@ export function createBuilder(opts: SpawnOptions): BuilderHandle {
     // here started no turn: no inference, no memory use, and waitForEnd then
     // blocked the full timeout waiting for an agent_end that never came.
     write({ kind: "prompt", id: randomUUID(), text });
+  }
+
+  // Human-triggered pause: abort the builder's current turn and make any
+  // in-flight waitForEnd resolve early. Used by the /inspect command + f9
+  // shortcut when the builder is stuck (e.g. a runaway edit loop). Returns the
+  // events observed this turn so the caller can show what it was doing.
+  async function interrupt(): Promise<BuilderEvent[]> {
+    if (child && !exited) {
+      write({ kind: "abort", id: randomUUID() });
+    }
+    interruptRequested = true;
+    return sinceLastPrompt.slice();
   }
 
   async function status(): Promise<{ alive: boolean; state?: unknown }> {
@@ -197,8 +220,19 @@ export function createBuilder(opts: SpawnOptions): BuilderHandle {
       proc.once("exit", onExit);
 
       const interval = setInterval(() => {
+        if (settled) return;
+        // Human interrupt (/inspect): resolve early with everything seen so
+        // far, so the orchestrator unblocks and can inspect/remediate even
+        // though the builder never reached a terminal event (e.g. a runaway
+        // edit loop). abort was already sent by interrupt().
+        if (interruptRequested) {
+          settled = true;
+          cleanup();
+          resolve(sinceLastPrompt.slice());
+          return;
+        }
         const idx = sinceLastPrompt.findIndex(isTurnEnd);
-        if (idx !== -1 && !settled) {
+        if (idx !== -1) {
           settled = true;
           cleanup();
           resolve(sinceLastPrompt.slice(0, idx + 1));
@@ -239,5 +273,5 @@ export function createBuilder(opts: SpawnOptions): BuilderHandle {
     sessionDir = `${opts.sessionFile}-${randomUUID()}`;
   }
 
-  return { start, send, freshSession, onEvent, status, waitForEnd, kill };
+  return { start, send, freshSession, onEvent, interrupt, status, waitForEnd, kill };
 }
