@@ -35,7 +35,7 @@ test("happy path: start resolves and waitForEnd returns the full event stream en
     const b = fakeBuilder("happy");
     await b.start("do the thing");
     const events = await b.waitForEnd(5000);
-    assert.equal(events[0].kind, "agent_start");
+    assert.ok(events.some((e) => e.kind === "agent_start"));
     assert.equal(events.at(-1)!.kind, "agent_end");
     assert.ok(events.some((e) => e.kind === "tool_execution_start" && e.tool === "bash"));
     await b.kill();
@@ -48,7 +48,7 @@ test("status reports alive with get_state data while the child is running", asyn
     await b.start("do the thing");
     const s = await b.status();
     assert.equal(s.alive, true);
-    assert.deepEqual(s.state, { turn: 1, contextPct: 12 });
+    assert.deepEqual(s.state, { messageCount: 1 });
     await b.waitForEnd(5000);
     await b.kill();
   });

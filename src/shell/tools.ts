@@ -51,8 +51,10 @@ export function registerAll(pi: ExtensionAPI): void {
   async function builderInfo(builder: BuilderHandle): Promise<BuilderInfo> {
     const s = await builder.status();
     if (!s.alive) return { alive: false };
-    const data = s.state as { turn?: number; contextPct?: number } | undefined;
-    return { alive: true, turn: data?.turn, contextPct: data?.contextPct };
+    // pi get_state data: messageCount is the closest thing to a turn count;
+    // there is no ready-made context-used %, so leave contextPct undefined.
+    const data = s.state as { messageCount?: number } | undefined;
+    return { alive: true, turn: data?.messageCount };
   }
 
   function setOutcome(r: RunContext, id: string, status: CheckpointOutcome["status"], attempts: number): void {

@@ -30,9 +30,14 @@ test("parses tool_execution_end success and failure", () => {
   assert.deepEqual(fail, { kind: "tool_execution_end", tool: "bash", isError: true });
 });
 
-test("parses message_update", () => {
-  const ev = parseEventLine('{"type":"message_update","text":"hello"}');
+test("parses message_update (text from nested assistantMessageEvent.delta)", () => {
+  const ev = parseEventLine('{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"hello"}}');
   assert.deepEqual(ev, { kind: "message_update", text: "hello" });
+});
+
+test("message_update with no delta yields empty text", () => {
+  const ev = parseEventLine('{"type":"message_update","assistantMessageEvent":{"type":"thinking_start"}}');
+  assert.deepEqual(ev, { kind: "message_update", text: "" });
 });
 
 test("parses extension_error", () => {
@@ -43,6 +48,11 @@ test("parses extension_error", () => {
 test("parses response with success and data", () => {
   const ev = parseEventLine('{"type":"response","id":"abc","command":"get_state","success":true,"data":{"turn":3}}');
   assert.deepEqual(ev, { kind: "response", id: "abc", command: "get_state", success: true, data: { turn: 3 } });
+});
+
+test("parses a response with no id (pi omits it when none was sent)", () => {
+  const ev = parseEventLine('{"type":"response","command":"prompt","success":true}');
+  assert.deepEqual(ev, { kind: "response", id: "", command: "prompt", success: true, data: undefined });
 });
 
 test("parses response failure without data", () => {
@@ -80,24 +90,26 @@ test("tolerates a trailing \\r on the line", () => {
   assert.deepEqual(ev, { kind: "agent_start" });
 });
 
+// pi's RPC discriminator is `type` (not `command`); prompt/steer text is
+// `message` (not `text`).
 test("encodeCommand: prompt", () => {
   const line = encodeCommand({ kind: "prompt", id: "1", text: "do the thing" });
-  assert.deepEqual(JSON.parse(line), { command: "prompt", id: "1", text: "do the thing" });
+  assert.deepEqual(JSON.parse(line), { type: "prompt", id: "1", message: "do the thing" });
 });
 
 test("encodeCommand: steer", () => {
   const line = encodeCommand({ kind: "steer", id: "2", text: "actually do this instead" });
-  assert.deepEqual(JSON.parse(line), { command: "steer", id: "2", text: "actually do this instead" });
+  assert.deepEqual(JSON.parse(line), { type: "steer", id: "2", message: "actually do this instead" });
 });
 
 test("encodeCommand: abort", () => {
   const line = encodeCommand({ kind: "abort", id: "3" });
-  assert.deepEqual(JSON.parse(line), { command: "abort", id: "3" });
+  assert.deepEqual(JSON.parse(line), { type: "abort", id: "3" });
 });
 
 test("encodeCommand: get_state", () => {
   const line = encodeCommand({ kind: "get_state", id: "4" });
-  assert.deepEqual(JSON.parse(line), { command: "get_state", id: "4" });
+  assert.deepEqual(JSON.parse(line), { type: "get_state", id: "4" });
 });
 
 test("encodeCommand output has no trailing newline", () => {

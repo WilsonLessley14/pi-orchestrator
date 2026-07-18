@@ -64,7 +64,10 @@ export function parseEventLine(line: string): BuilderEvent | null {
     }
 
     case "message_update": {
-      const text = typeof rec.text === "string" ? rec.text : "";
+      // pi nests streamed text under assistantMessageEvent.delta (thinking or
+      // text deltas); there is no top-level `text` field.
+      const ev = rec.assistantMessageEvent as { delta?: unknown } | undefined;
+      const text = typeof ev?.delta === "string" ? ev.delta : "";
       return { kind: "message_update", text };
     }
 
@@ -74,9 +77,11 @@ export function parseEventLine(line: string): BuilderEvent | null {
     }
 
     case "response": {
-      const id = typeof rec.id === "string" ? rec.id : undefined;
+      // pi echoes our client-supplied `id`; tolerate its absence rather than
+      // dropping the response entirely.
+      const id = typeof rec.id === "string" ? rec.id : "";
       const command = typeof rec.command === "string" ? rec.command : undefined;
-      if (id === undefined || command === undefined) return null;
+      if (command === undefined) return null;
       const success = rec.success === true;
       return { kind: "response", id, command, success, data: rec.data };
     }
@@ -86,16 +91,18 @@ export function parseEventLine(line: string): BuilderEvent | null {
   }
 }
 
-/** Command → single JSON line (no trailing newline). */
+// Command → single JSON line (no trailing newline). pi's RPC uses `type` as
+// the command discriminator (NOT `command`) and `message` for prompt/steer
+// text (NOT `text`); it echoes a client-supplied `id` back on the response.
 export function encodeCommand(cmd: Command): string {
   switch (cmd.kind) {
     case "prompt":
-      return JSON.stringify({ command: "prompt", id: cmd.id, text: cmd.text });
+      return JSON.stringify({ type: "prompt", id: cmd.id, message: cmd.text });
     case "steer":
-      return JSON.stringify({ command: "steer", id: cmd.id, text: cmd.text });
+      return JSON.stringify({ type: "steer", id: cmd.id, message: cmd.text });
     case "abort":
-      return JSON.stringify({ command: "abort", id: cmd.id });
+      return JSON.stringify({ type: "abort", id: cmd.id });
     case "get_state":
-      return JSON.stringify({ command: "get_state", id: cmd.id });
+      return JSON.stringify({ type: "get_state", id: cmd.id });
   }
 }

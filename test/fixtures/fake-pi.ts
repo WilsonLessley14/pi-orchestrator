@@ -30,11 +30,12 @@ rl.on("line", (line) => {
     return;
   }
 
-  const command = cmd.command;
+  // pi's RPC uses `type` as the command discriminator; it echoes `id`.
+  const command = cmd.type;
   const id = cmd.id;
 
   if (command === "get_state") {
-    emit({ type: "response", id, command: "get_state", success: true, data: { turn: 1, contextPct: 12 } });
+    emit({ type: "response", id, command: "get_state", success: true, data: { messageCount: 1 } });
     return;
   }
 
@@ -44,6 +45,8 @@ rl.on("line", (line) => {
   }
 
   if (command === "prompt" || command === "steer") {
+    emit({ type: "response", id, command, success: true });
+
     if (scenario === "hang") {
       emit({ type: "agent_start" });
       return; // never ends
@@ -59,7 +62,7 @@ rl.on("line", (line) => {
     emit({ type: "agent_start" });
     emit({ type: "tool_execution_start", tool: "bash", args: { cmd: "echo hi" } });
     emit({ type: "tool_execution_end", tool: "bash", isError: false });
-    emit({ type: "message_update", text: "done" });
+    emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "done" } });
     emit({ type: "agent_end" });
   }
 });
