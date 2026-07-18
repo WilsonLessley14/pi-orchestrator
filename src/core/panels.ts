@@ -59,10 +59,32 @@ function padVisible(s: string, width: number): string {
   return s + " ".repeat(pad);
 }
 
+export const YELLOW: Rgb = { r: 230, g: 200, b: 90 }; // reviewer panel
+
+// A rough terminal background for dimming (blend toward it). Panels look right
+// on the dark themes pi ships; exact value isn't critical since dimming just
+// needs to visibly lower contrast.
+const BG: Rgb = { r: 30, g: 34, b: 42 };
+
+// Blend a color toward the background by `factor` (0 = unchanged, 1 = bg).
+// Used to gray out panels whose agent is not currently active.
+export function dim(color: Rgb, factor = 0.62): Rgb {
+  const mix = (c: number, b: number) => Math.round(c + (b - c) * factor);
+  return { r: mix(color.r, BG.r), g: mix(color.g, BG.g), b: mix(color.b, BG.b) };
+}
+
 export interface Panel {
   title: string;
   body: string[];
   color: Rgb;
+  /** When false, the panel is rendered dimmed (its agent isn't running). When
+   * omitted, treated as active (full color). */
+  active?: boolean;
+}
+
+// The effective border/title color for a panel: dimmed when explicitly inactive.
+function panelColor(p: Panel): Rgb {
+  return p.active === false ? dim(p.color) : p.color;
 }
 
 // Render one panel as a bordered block of exactly `innerWidth` content columns
@@ -73,13 +95,14 @@ export interface Panel {
 export function renderPanel(panel: Panel, innerWidth: number, bodyHeight?: number): string[] {
   const w = Math.max(4, innerWidth);
   const horiz = "─".repeat(w);
+  const color = panelColor(panel); // dimmed when the agent isn't active
 
   const titleText = ` ${panel.title} `;
   const titleTrunc = truncateVisible(titleText, w);
   const titleFill = "─".repeat(Math.max(0, w - visibleLen(titleTrunc)));
-  const top = fg(panel.color, `╭${titleTrunc}${titleFill}╮`);
-  const bottom = fg(panel.color, `╰${horiz}╯`);
-  const side = fg(panel.color, "│");
+  const top = fg(color, `╭${titleTrunc}${titleFill}╮`);
+  const bottom = fg(color, `╰${horiz}╯`);
+  const side = fg(color, "│");
 
   let body = panel.body.map((line) => padVisible(truncateVisible(line, w), w));
   if (bodyHeight !== undefined) {
@@ -125,4 +148,58 @@ export function layoutPanels(status: Panel, logs: Panel, totalWidth: number): st
     return sideBySide(status, logs, totalWidth);
   }
   return stacked(status, logs, totalWidth);
+}
+
+// --- N-panel layout (orchestrator | builder | reviewer | …) ---
+
+// Minimum inner columns a panel needs to stay readable. Below this per panel,
+// we drop to fewer-across / stacked.
+const MIN_PANEL_INNER = 22;
+
+// Lay N panels in a single row, gap columns between each, height-matched to the
+// tallest. Widths split evenly across the available space.
+export function rowOfPanels(panels: Panel[], totalWidth: number, gap = 3): string[] {
+  const n = panels.length;
+  if (n === 0) return [];
+  if (n === 1) return renderPanel(panels[0], Math.max(4, totalWidth - 2));
+
+  const totalGap = gap * (n - 1);
+  const outer = Math.floor((totalWidth - totalGap) / n);
+  const innerWidth = Math.max(4, outer - 2);
+  const height = Math.max(...panels.map((p) => p.body.length));
+
+  const rendered = panels.map((p) => renderPanel(p, innerWidth, height));
+  const spacer = " ".repeat(gap);
+  const rowCount = Math.max(...rendered.map((r) => r.length));
+
+  const rows: string[] = [];
+  for (let i = 0; i < rowCount; i++) {
+    rows.push(rendered.map((r) => r[i] ?? "").join(spacer));
+  }
+  return rows;
+}
+
+// Stack all panels vertically, each full-width, blank line between.
+export function stackAllPanels(panels: Panel[], totalWidth: number): string[] {
+  const innerWidth = Math.max(4, totalWidth - 2);
+  const out: string[] = [];
+  panels.forEach((p, i) => {
+    if (i > 0) out.push("");
+    out.push(...renderPanel(p, innerWidth));
+  });
+  return out;
+}
+
+// Lay out N panels: one row if each panel would get at least MIN_PANEL_INNER
+// inner columns; otherwise stack. (Keeps 3 narrow panels from becoming
+// unreadable slivers on a small terminal.)
+export function layoutAllPanels(panels: Panel[], totalWidth: number): string[] {
+  const n = panels.length;
+  if (n === 0) return [];
+  const totalGap = 3 * (n - 1);
+  const perPanelInner = Math.floor((totalWidth - totalGap) / n) - 2;
+  if (perPanelInner >= MIN_PANEL_INNER) {
+    return rowOfPanels(panels, totalWidth);
+  }
+  return stackAllPanels(panels, totalWidth);
 }

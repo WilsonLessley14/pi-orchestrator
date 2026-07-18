@@ -5,7 +5,7 @@
 import type { Checkpoint } from "./spec.ts";
 import type { RunState } from "./state.ts";
 import { renderActivity, type BuilderActivity } from "./activity.ts";
-import { layoutPanels, LILAC, TEAL, type Panel } from "./panels.ts";
+import { layoutAllPanels, LILAC, TEAL, YELLOW, type Panel } from "./panels.ts";
 
 export interface CheckpointOutcome {
   id: string;
@@ -87,20 +87,41 @@ function statusBody(
   return lines;
 }
 
-// The builder liveness line + live activity — the body of the "logs" panel.
-function logsBody(builder: BuilderInfo, nowMs: number, activity?: BuilderActivity): string[] {
-  const parts = [`builder: ${builder.alive ? "alive" : "not running"}`];
-  if (builder.turn !== undefined) parts.push(`turn ${builder.turn}`);
-  if (builder.contextPct !== undefined) parts.push(`ctx ${builder.contextPct}%`);
+// An agent panel body: a "<label>: alive · turn N · ctx X%" line + live
+// activity (rolling tool log + streamed text). Generic over builder/reviewer.
+function agentBody(label: string, info: BuilderInfo, nowMs: number, activity?: BuilderActivity): string[] {
+  const parts = [`${label}: ${info.alive ? "alive" : "not running"}`];
+  if (info.turn !== undefined) parts.push(`turn ${info.turn}`);
+  if (info.contextPct !== undefined) parts.push(`ctx ${info.contextPct}%`);
   const lines = [parts.join(" · ")];
-  if (builder.alive && activity) {
+  if (info.alive && activity) {
     lines.push(...renderActivity(activity, nowMs));
   }
   return lines;
 }
 
-// Flat single-widget rendering (legacy plain-string path / fallback). Kept for
-// callers that don't have a terminal width to lay out two panels.
+// One agent's live data for the widget.
+export interface AgentPanelModel {
+  info: BuilderInfo;
+  activity?: BuilderActivity;
+}
+
+// Everything the three-panel widget renders. Optional reviewer — omitted until
+// a reviewer_run has happened, so early runs still show just orchestrator +
+// builder.
+export interface WidgetModel {
+  state: RunState;
+  checkpoints: Checkpoint[];
+  outcomes: CheckpointOutcome[];
+  orchestratorPct?: number;
+  builder: AgentPanelModel;
+  reviewer?: AgentPanelModel;
+  /** Which agent is currently running (drives active/dimmed). null = between
+   * runs (orchestrator is "active"). */
+  activeRole: "builder" | "reviewer" | null;
+}
+
+// Flat single-widget rendering (legacy plain-string path / fallback).
 export function renderWidget(
   state: RunState,
   checkpoints: Checkpoint[],
@@ -113,34 +134,41 @@ export function renderWidget(
     "orchestrator",
     ...statusBody(state, checkpoints, outcomes, nowMs),
     "",
-    ...logsBody(builder, nowMs, activity),
+    ...agentBody("builder", builder, nowMs, activity),
   ];
 }
 
-// Two-panel rendering: lilac "status" (checkpoints) beside teal "builder logs"
-// (liveness + activity), laid out for the given terminal width. This is what
-// the Component handed to setWidget renders.
-export function renderWidgetPanels(
-  state: RunState,
-  checkpoints: Checkpoint[],
-  outcomes: CheckpointOutcome[],
-  builder: BuilderInfo,
-  nowMs: number,
-  width: number,
-  activity?: BuilderActivity,
-  orchestratorPct?: number,
-): string[] {
-  // Titles are plain text; renderPanel colors the whole border + title with
-  // the panel color, so wrapping them in fg() here would double-escape.
-  const status: Panel = {
-    title: "orchestrator",
-    color: LILAC,
-    body: statusBody(state, checkpoints, outcomes, nowMs, orchestratorPct),
-  };
-  const logs: Panel = {
-    title: "builder",
-    color: TEAL,
-    body: logsBody(builder, nowMs, activity),
-  };
-  return layoutPanels(status, logs, width);
+// N-panel rendering: orchestrator (lilac) | builder (teal) | reviewer (yellow),
+// laid out for the terminal width. The non-active agents' panels are dimmed so
+// it's obvious who is live. Reviewer panel only appears once a reviewer exists.
+export function renderWidgetPanels(m: WidgetModel, nowMs: number, width: number): string[] {
+  // Exactly one agent is active at a time. The orchestrator panel is "active"
+  // when no agent is running (it's routing/deciding).
+  const orchActive = m.activeRole === null;
+
+  const panels: Panel[] = [
+    {
+      title: "orchestrator",
+      color: LILAC,
+      active: orchActive,
+      body: statusBody(m.state, m.checkpoints, m.outcomes, nowMs, m.orchestratorPct),
+    },
+    {
+      title: "builder",
+      color: TEAL,
+      active: m.activeRole === "builder",
+      body: agentBody("builder", m.builder.info, nowMs, m.builder.activity),
+    },
+  ];
+
+  if (m.reviewer) {
+    panels.push({
+      title: "reviewer",
+      color: YELLOW,
+      active: m.activeRole === "reviewer",
+      body: agentBody("reviewer", m.reviewer.info, nowMs, m.reviewer.activity),
+    });
+  }
+
+  return layoutAllPanels(panels, width);
 }

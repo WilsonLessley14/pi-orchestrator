@@ -91,16 +91,62 @@ test("layoutPanels goes side-by-side when wide, stacked when narrow", () => {
   assert.ok(!narrow.some((l) => /status/.test(l) && /builder/.test(l)));
 });
 
-test("both context percentages render (orchestrator in status, builder in logs)", async () => {
+test("both context percentages render (orchestrator + builder)", async () => {
   const { renderWidgetPanels } = await import("../src/core/render.ts");
-  const checkpoints = [{ id: "core", goal: "", requirements: "", validation: [] }];
-  const outcomes = [{ id: "core", status: "active" as const, attempts: 1 }];
-  const state = { kind: "builder_running" as const, checkpointId: "core", attempt: 1, startedAtMs: 0 };
-  const builder = { alive: true, turn: 3, contextPct: 47 };
-  const lines = renderWidgetPanels(state, checkpoints, outcomes, builder, 1000, 120, undefined, 34);
+  const lines = renderWidgetPanels(
+    {
+      state: { kind: "builder_running", checkpointId: "core", attempt: 1, startedAtMs: 0 },
+      checkpoints: [{ id: "core", goal: "", requirements: "", validation: [] }],
+      outcomes: [{ id: "core", status: "active", attempts: 1 }],
+      orchestratorPct: 34,
+      activeRole: "builder",
+      builder: { info: { alive: true, turn: 3, contextPct: 47 } },
+    },
+    1000,
+    130,
+  );
   const flat = lines.join("\n");
   assert.match(flat, /ctx 34%/); // orchestrator
   assert.match(flat, /ctx 47%/); // builder
+});
+
+test("reviewer panel appears (yellow) only when reviewer model is present", async () => {
+  const { renderWidgetPanels } = await import("../src/core/render.ts");
+  const base = {
+    state: { kind: "validating" as const, checkpointId: "core", attempt: 1 },
+    checkpoints: [{ id: "core", goal: "", requirements: "", validation: [] }],
+    outcomes: [{ id: "core", status: "active" as const, attempts: 1 }],
+    activeRole: "reviewer" as const,
+    builder: { info: { alive: false } },
+  };
+  const without = renderWidgetPanels(base, 0, 160).join("\n");
+  assert.doesNotMatch(without, /reviewer/);
+
+  const withRev = renderWidgetPanels(
+    { ...base, reviewer: { info: { alive: true, contextPct: 12 } } },
+    0,
+    160,
+  ).join("\n");
+  assert.match(withRev, /reviewer/);
+  assert.match(withRev, /230;200;90/); // YELLOW ansi = reviewer active (full color)
+});
+
+test("inactive agent panels are dimmed (active one keeps full color)", async () => {
+  const { renderWidgetPanels } = await import("../src/core/render.ts");
+  // builder active -> builder teal full (90;210;200), orchestrator dimmed
+  const flat = renderWidgetPanels(
+    {
+      state: { kind: "builder_running", checkpointId: "core", attempt: 1, startedAtMs: 0 },
+      checkpoints: [{ id: "core", goal: "", requirements: "", validation: [] }],
+      outcomes: [],
+      activeRole: "builder",
+      builder: { info: { alive: true } },
+    },
+    0,
+    130,
+  ).join("\n");
+  assert.match(flat, /90;210;200/); // builder full teal (active)
+  assert.doesNotMatch(flat, /200;170;255/); // orchestrator NOT full lilac (it's dimmed)
 });
 
 test("no rendered line exceeds the requested total width", () => {
