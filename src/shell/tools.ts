@@ -325,7 +325,10 @@ export function registerAll(pi: ExtensionAPI): void {
         `The full spec is at ${run.specPath} — read its "## Context" section if you need the domain/` +
         `conventions to build correctly, but don't read more than you need (keep context small).\n\n` +
         `Your work will be checked by a reviewer that runs these validation commands from the repo root; ` +
-        `aim to make them all pass before you finish:\n${validation}`;
+        `aim to make them all pass before you finish:\n${validation}\n\n` +
+        `IMPORTANT: implement the FULL scope of this checkpoint. Do not stop early, leave TODOs, stub out ` +
+        `functions, or hand back partial work — finish every requirement so the validation commands pass. ` +
+        `Only stop when the checkpoint is completely implemented.`;
 
       const slot = builderSlot(run);
       run.activeRole = "builder"; // widget highlights builder; /inspect targets it
