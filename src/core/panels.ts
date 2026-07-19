@@ -23,21 +23,71 @@ export function fg(color: Rgb, text: string): string {
   return `\x1b[38;2;${color.r};${color.g};${color.b}m${text}${RESET}`;
 }
 
-// Visible width of a string, ignoring ANSI escapes. (Mirrors pi-tui's
-// visibleWidth closely enough for our layout; kept local so the core is pure.)
+// Visible width of a string, ignoring ANSI escapes. Mirrors pi-tui's
+// visibleWidth: SGR escapes are zero-width, and a character can occupy TWO
+// terminal columns. pi crashes the whole TUI if any rendered line exceeds the
+// terminal width, and body lines can carry arbitrary streamed model text
+// (emoji, CJK) — so we must count wide characters as 2, or our padding/border
+// math drifts and a "full-width" line spills one column over. Kept local so the
+// core stays pure (no pi-tui import).
 export function visibleLen(s: string): number {
-  return s.replace(/\x1b\[[0-9;]*m/g, "").length;
+  const plain = s.replace(/\x1b\[[0-9;]*m/g, "");
+  let width = 0;
+  for (const ch of plain) {
+    width += charWidth(ch.codePointAt(0) ?? 0);
+  }
+  return width;
 }
 
-// Truncate to a visible width, adding an ellipsis if cut. ANSI-aware: it walks
-// visible characters and preserves any escapes it passes.
+// Terminal column width of a single code point: 0 for combining marks, 2 for
+// wide/fullwidth ranges (CJK, Hangul, and the common emoji planes), 1
+// otherwise. Approximates Unicode East_Asian_Width — enough to keep our layout
+// from over-running the terminal; exactness isn't needed, only that we never
+// UNDER-count (which is what spills a line past the edge).
+function charWidth(cp: number): number {
+  if (cp === 0) return 0;
+  // Zero-width: combining marks, ZWJ/ZWNJ, variation selectors.
+  if (
+    (cp >= 0x0300 && cp <= 0x036f) ||
+    cp === 0x200d ||
+    cp === 0x200c ||
+    (cp >= 0xfe00 && cp <= 0xfe0f)
+  ) {
+    return 0;
+  }
+  // Wide / fullwidth ranges (subset that actually shows up in model output).
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) || // Hangul Jamo
+    (cp >= 0x2e80 && cp <= 0x303e) || // CJK radicals … symbols
+    (cp >= 0x3041 && cp <= 0x33ff) || // Hiragana … CJK compat
+    (cp >= 0x3400 && cp <= 0x4dbf) || // CJK Ext A
+    (cp >= 0x4e00 && cp <= 0x9fff) || // CJK Unified
+    (cp >= 0xa000 && cp <= 0xa4cf) || // Yi
+    (cp >= 0xac00 && cp <= 0xd7a3) || // Hangul syllables
+    (cp >= 0xf900 && cp <= 0xfaff) || // CJK compat ideographs
+    (cp >= 0xfe30 && cp <= 0xfe4f) || // CJK compat forms
+    (cp >= 0xff00 && cp <= 0xff60) || // Fullwidth forms
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1faff) || // emoji / symbols & pictographs
+    (cp >= 0x20000 && cp <= 0x3fffd) // CJK Ext B+
+  ) {
+    return 2;
+  }
+  return 1;
+}
+
+// Truncate to a visible width, adding an ellipsis if cut. ANSI-aware (SGR
+// escapes are preserved and count zero) and wide-char-aware (a CJK/emoji glyph
+// costs 2 columns), so the result's visibleLen never exceeds `max` — the
+// ellipsis reserves the final column. Iterates by code point so a surrogate
+// pair (e.g. an emoji) is never split mid-character.
 export function truncateVisible(s: string, max: number): string {
   if (visibleLen(s) <= max) return s;
   if (max <= 1) return "…";
   let out = "";
   let vis = 0;
   let i = 0;
-  while (i < s.length && vis < max - 1) {
+  while (i < s.length) {
     if (s[i] === "\x1b") {
       const m = s.slice(i).match(/^\x1b\[[0-9;]*m/);
       if (m) {
@@ -46,9 +96,13 @@ export function truncateVisible(s: string, max: number): string {
         continue;
       }
     }
-    out += s[i];
-    vis++;
-    i++;
+    const cp = s.codePointAt(i) ?? 0;
+    const ch = String.fromCodePoint(cp);
+    const w = charWidth(cp);
+    if (vis + w > max - 1) break; // leave room for the ellipsis
+    out += ch;
+    vis += w;
+    i += ch.length; // advance past the full code point (surrogate-safe)
   }
   return out + RESET + "…";
 }
