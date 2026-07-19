@@ -315,7 +315,16 @@ export function registerAll(pi: ExtensionAPI): void {
       }
 
       const contextNote = p.context_files?.length ? `\n\nRelevant files: ${p.context_files.join(", ")}` : "";
-      const task = `Goal: ${checkpoint.goal}\n\nRequirements:\n${checkpoint.requirements}${contextNote}`;
+      const validation = checkpoint.validation.map((v) => `  $ ${v}`).join("\n");
+      const task =
+        `You are the BUILDER for checkpoint "${checkpoint.id}". Your job is to implement this ` +
+        `checkpoint's requirements so the code works and satisfies them.\n\n` +
+        `Goal: ${checkpoint.goal}\n\n` +
+        `Requirements:\n${checkpoint.requirements}${contextNote}\n\n` +
+        `The full spec is at ${run.specPath} — read its "## Context" section if you need the domain/` +
+        `conventions to build correctly, but don't read more than you need (keep context small).\n\n` +
+        `Your work will be checked by a reviewer that runs these validation commands from the repo root; ` +
+        `aim to make them all pass before you finish:\n${validation}`;
 
       const slot = builderSlot(run);
       run.activeRole = "builder"; // widget highlights builder; /inspect targets it
