@@ -38,6 +38,32 @@ test("visibleLen counts wide chars (CJK/emoji) as 2 columns", () => {
   assert.equal(visibleLen("é"), 1); // precomposed accent stays width 1
 });
 
+test("visibleLen: emoji-presentation symbols BELOW U+1F300 are width 2", () => {
+  // These caused the live 201>200 crash: U+2705 ✅ (and its Dingbats/
+  // Misc-Symbols neighbors) render as 2 columns in the terminal but were counted
+  // as 1. Ground-truth widths — NOT compared against visibleLen itself, so a
+  // regression in the width table actually fails here (the earlier tests were
+  // self-referential and missed this).
+  assert.equal(visibleLen("✅"), 2); // U+2705 — the exact crash character
+  assert.equal(visibleLen("❌"), 2); // U+274C
+  assert.equal(visibleLen("⚠"), 2); // U+26A0
+  assert.equal(visibleLen("⭐"), 2); // U+2B50
+  assert.equal(visibleLen("✔"), 2); // U+2714
+  assert.equal(visibleLen("✨"), 2); // U+2728
+  assert.equal(visibleLen("▶"), 2); // U+25B6
+  // ASCII punctuation nearby must STAY width 1 (don't over-widen the world).
+  assert.equal(visibleLen("-"), 1);
+  assert.equal(visibleLen("`"), 1);
+  assert.equal(visibleLen("*"), 1);
+});
+
+test("visibleLen: the exact crashing reviewer line measures wider now", () => {
+  // The literal text from the crash log line 360. Undercounted by 3 (three ✅)
+  // which pushed the assembled row to 201 columns.
+  const s = "  - ✅ `list_boards` - ✅ `rename_board` - ✅ `add";
+  assert.equal(visibleLen(s), 50); // 47 (buggy) + 3 = 50
+});
+
 test("truncateVisible never exceeds the budget even with wide chars", () => {
   // Budget 5, content all wide: must land at <= 5 including the ellipsis, and
   // must not split a surrogate pair.

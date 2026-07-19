@@ -120,3 +120,38 @@ test("renderWidgetPanels stays within width for plain ASCII too (regression guar
     for (const line of lines) assert.ok(visibleLen(line) <= width, `width=${width}: overflow`);
   }
 });
+
+test("renderWidgetPanels: the live crash scenario (✅ in reviewer thinking) stays within width", () => {
+  // Reproduces the 201>200 crash: reviewer reasoning full of U+2705 ✅, three
+  // panels across, terminal width 200. Before the emoji-width fix this produced
+  // a 201-column row and crashed pi. Uses the ground-truth visibleLen.
+  let rev = emptyActivity(0);
+  rev = foldActivity(rev, { kind: "tool_execution_start", tool: "bash", args: {} }, 100);
+  rev = foldActivity(
+    rev,
+    {
+      kind: "message_update",
+      text: "",
+      thinking:
+        "`_migrations` table tracks applied migrations **Operations (ops.rs):** - ✅ `init_board` — seeds 4 default columns (Backlog/Todo/Doing/Done) and 3 priorities (low/medium/high) - ✅ `list_boards` - ✅ `rename_board` - ✅ `add_task`",
+    },
+    200,
+  );
+  const m: WidgetModel = {
+    state: { kind: "failed", checkpointId: "core", reason: "x" } as unknown as RunState,
+    checkpoints: [cp("core"), cp("shell"), cp("cli")],
+    outcomes: [
+      { id: "core", status: "failed", attempts: 3 },
+      { id: "shell", status: "failed", attempts: 3 },
+    ],
+    orchestratorPct: 43,
+    activeRole: "reviewer",
+    builder: { info: { alive: false, contextPct: 0 }, activity: emptyActivity(0) },
+    reviewer: { info: { alive: true, contextPct: 0 }, activity: rev },
+  };
+  for (const width of [200, 201, 199, 120]) {
+    for (const line of renderWidgetPanels(m, 5000, width)) {
+      assert.ok(visibleLen(line) <= width, `w=${width}: line ${visibleLen(line)} > ${width}: ${JSON.stringify(line)}`);
+    }
+  }
+});
