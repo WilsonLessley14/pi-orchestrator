@@ -87,17 +87,23 @@ function statusBody(
   return lines;
 }
 
-// Fixed panel geometry so the widget is a stable, readable height and the
-// bottom of each agent panel is a dedicated "thinking" region.
-export const PANEL_HEIGHT = 10; // total lines incl. border
-const BODY_HEIGHT = PANEL_HEIGHT - 2; // content lines inside the border
+// Panel geometry is SECTION-DRIVEN: define each region's line count, and the
+// panel/body heights are derived arithmetically. To resize a section, change
+// its constant here — everything else follows.
 const HEADER_LINES = 1; // "<label>: alive · turn N · ctx X%"
-const ACTIVITY_HEIGHT = BODY_HEIGHT - HEADER_LINES; // tool log + thinking region
-const THINKING_LINES = 4; // bottom N lines of the activity region
+const TOOL_LOG_LINES = 6; // recent tool-call rows
+const THINKING_LINES = 4; // thinking region rows
+const DIVIDER_LINES = 1; // the "┄ thinking ┄" separator
+const BORDER_LINES = 2; // top + bottom border
 
-// An agent panel body at a FIXED height: a header line, then the tool log, then
-// a dedicated thinking region at the bottom. Generic over builder/reviewer.
-// contentWidth is the panel's inner width (for wrapping the thinking text).
+// Derived: body = header + tool log + divider + thinking; panel adds the border.
+const BODY_HEIGHT = HEADER_LINES + TOOL_LOG_LINES + DIVIDER_LINES + THINKING_LINES;
+export const PANEL_HEIGHT = BODY_HEIGHT + BORDER_LINES;
+const ACTIVITY_HEIGHT = BODY_HEIGHT - HEADER_LINES; // tool log + divider + thinking
+
+// An agent panel body at a fixed height: a header line, then the tool log, then
+// a dedicated thinking region. Generic over builder/reviewer. contentWidth is
+// the panel's inner width (for wrapping the thinking text).
 function agentBody(
   label: string,
   info: BuilderInfo,
