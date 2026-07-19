@@ -56,6 +56,13 @@ export interface SpawnOptions {
    */
   extraArgs?: string[];
   /**
+   * Environment for the child process. Used to mark worker children with
+   * WORKER_ENV_FLAG so the auto-loaded extension skips orchestrator-only wiring
+   * (e.g. the read-only bash-guard, which must NOT apply to a builder). Defaults
+   * to the parent process env when omitted.
+   */
+  env?: NodeJS.ProcessEnv;
+  /**
    * Test hook: prefix args placed before the always-appended
    * `--session-dir <sessionDir>`. Defaults to `["--mode", "rpc"]`. The
    * session-dir is appended by the builder (not part of this override) so
@@ -105,7 +112,11 @@ export function createBuilder(opts: SpawnOptions): BuilderHandle {
     const command = opts.spawnCommand ?? opts.piBin ?? "pi";
     const prefixArgs = opts.spawnArgv ?? ["--mode", "rpc"];
     const argv = [...prefixArgs, ...(opts.extraArgs ?? []), "--session-dir", sessionDir];
-    const proc = spawn(command, argv, { cwd: opts.cwd, stdio: ["pipe", "pipe", "inherit"] });
+    const proc = spawn(command, argv, {
+      cwd: opts.cwd,
+      stdio: ["pipe", "pipe", "inherit"],
+      env: opts.env ?? process.env,
+    });
 
     const lineReader = createInterface({ input: proc.stdout, terminal: false });
     lineReader.on("line", (line) => {

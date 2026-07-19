@@ -32,6 +32,29 @@ export function workerExcludeArgs(): string[] {
   return ["--exclude-tools", WORKER_EXCLUDED_TOOLS.join(",")];
 }
 
+// Env var set on worker child processes (builder, reviewer) so the extension —
+// which auto-loads in EVERY pi process, including the workers — can tell it's
+// running inside a worker and skip orchestrator-only wiring. Critically, the
+// bash-guard (read-only bash) is an ORCHESTRATOR policy: a builder MUST be able
+// to run `cargo build` / `just lint` to verify its own work. Registered blindly
+// in a worker, the guard blocked the builder's build commands, so it edited
+// blind and — unable to explain why bash was "restricted" — started reasoning
+// about the orchestration workflow itself (the "builder talks like the
+// orchestrator" symptom). Workers set this; the extension checks it.
+export const WORKER_ENV_FLAG = "PI_ORCHESTRATOR_WORKER";
+
+// Spawn-time env for a worker child: inherits the parent env plus the worker
+// marker. Used as the `env` when spawning builder/reviewer processes.
+export function workerEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return { ...base, [WORKER_ENV_FLAG]: "1" };
+}
+
+// True when THIS process is a worker child (builder/reviewer), i.e. the marker
+// is set. The orchestrator process does not set it, so it reads false there.
+export function isWorkerProcess(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env[WORKER_ENV_FLAG] === "1";
+}
+
 export interface AgentSlot {
   role: AgentRole;
   handle: BuilderHandle;

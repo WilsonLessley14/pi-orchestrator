@@ -21,7 +21,7 @@ import { runValidation, formatFailures } from "./validate.ts";
 import { renderWidgetPanels, type CheckpointOutcome, type BuilderInfo, type WidgetModel } from "../core/render.ts";
 import { foldActivity, renderActivity, type BuilderActivity } from "../core/activity.ts";
 import { createBuilder, ProcessExitedError, TimeoutError } from "./builder.ts";
-import { makeSlot, workerExcludeArgs, type AgentSlot, type AgentRole } from "./agent-slot.ts";
+import { makeSlot, workerExcludeArgs, workerEnv, isWorkerProcess, type AgentSlot, type AgentRole } from "./agent-slot.ts";
 import { newBudget, chargeEdit, type EditBudget } from "../core/edit-cap.ts";
 import type { BuilderEvent } from "../core/rpc.ts";
 
@@ -95,14 +95,23 @@ export function registerAll(pi: ExtensionAPI): void {
   // and `cat > file` slips right through it. This hook vetoes any bash command
   // that isn't a recognized validation/read command before it runs, and records
   // the attempt in the audit trail.
-  pi.on("tool_call", (event) => {
-    if (event.toolName !== "bash") return;
-    const command = typeof event.input.command === "string" ? event.input.command : "";
-    const decision = guardBashCommand(command);
-    if (decision.allowed) return;
-    pi.appendEntry("pi-orchestrator-bash-blocked", { command, reason: decision.reason, atMs: Date.now() });
-    return { block: true, reason: decision.reason };
-  });
+  //
+  // ORCHESTRATOR ONLY. The extension auto-loads in every pi process, including
+  // the builder/reviewer workers. The read-only bash policy is an orchestrator
+  // rule — a BUILDER must run `cargo build` / `just lint` to verify its own
+  // work. Registering this guard in a worker blocked its build commands, so it
+  // edited blind and rationalized the restriction as if it were the orchestrator.
+  // Workers set WORKER_ENV_FLAG (see agent-slot.ts); skip the guard there.
+  if (!isWorkerProcess()) {
+    pi.on("tool_call", (event) => {
+      if (event.toolName !== "bash") return;
+      const command = typeof event.input.command === "string" ? event.input.command : "";
+      const decision = guardBashCommand(command);
+      if (decision.allowed) return;
+      pi.appendEntry("pi-orchestrator-bash-blocked", { command, reason: decision.reason, atMs: Date.now() });
+      return { block: true, reason: decision.reason };
+    });
+  }
 
   function outcomesArray(r: RunContext): CheckpointOutcome[] {
     return r.spec.checkpoints.map(
@@ -395,12 +404,15 @@ export function registerAll(pi: ExtensionAPI): void {
         `Requirements:\n${checkpoint.requirements}${contextNote}\n\n` +
         `The full spec is at ${run.specPath} — read its "## Context" section if you need the domain/` +
         `conventions to build correctly, but don't read more than you need (keep context small).\n\n` +
-        `Your work will be checked by a reviewer that runs these validation commands from the repo root; ` +
-        `aim to make them all pass before you finish:\n${validation}\n\n` +
+        `RUN these validation commands yourself with the bash tool as you work, and do not finish until ` +
+        `they all pass — they are how your work is judged:\n${validation}\n\n` +
+        `Make the validation pass by fixing the ACTUAL problem, not by suppressing it (e.g. do not silence a ` +
+        `lint with blanket allow-attributes when the real fix is to use or remove the item).\n\n` +
         `IMPORTANT: implement the FULL scope of this checkpoint. Do not stop early, leave TODOs, stub out ` +
         `functions, or hand back partial work — finish every requirement so the validation commands pass. ` +
-        `When (and only when) every requirement is implemented, end your reply with a line containing exactly ` +
-        `the word DONE. If you end your turn without DONE, you will be told to keep going.`;
+        `When (and only when) every requirement is implemented AND the validation commands pass when you run ` +
+        `them, end your reply with a line containing exactly the word DONE. If you end your turn without DONE, ` +
+        `you will be told to keep going.`;
 
       const slot = builderSlot(run);
       run.activeRole = "builder"; // widget highlights builder; /inspect targets it
@@ -516,6 +528,7 @@ export function registerAll(pi: ExtensionAPI): void {
       cwd: ctx.cwd,
       sessionFile: join(ctx.cwd, ".pi", "orchestrator-reviewer-session"),
       extraArgs: workerExcludeArgs(), // no agent-spawning tools on the reviewer
+      env: workerEnv(), // mark as a worker so it doesn't inherit the bash-guard
     });
     const slot = makeSlot("reviewer", handle);
     r.agents.set("reviewer", slot);
@@ -689,6 +702,7 @@ export function registerAll(pi: ExtensionAPI): void {
       cwd: ctx.cwd,
       sessionFile: join(ctx.cwd, ".pi", "orchestrator-builder-session"),
       extraArgs: workerExcludeArgs(), // no agent-spawning tools on the builder
+      env: workerEnv(), // mark as a worker so it doesn't inherit the bash-guard
     });
     const builder0 = makeSlot("builder", builder);
     run = {
