@@ -15,6 +15,7 @@ import { parseSpec, type Spec, type Checkpoint } from "../core/spec.ts";
 import { transition, type RunState } from "../core/state.ts";
 import { decide, type FailureKind } from "../core/policy.ts";
 import { digest } from "../core/digest.ts";
+import { extractVerdict } from "../core/verdict.ts";
 import { renderWidgetPanels, type CheckpointOutcome, type BuilderInfo, type WidgetModel } from "../core/render.ts";
 import { foldActivity, renderActivity, type BuilderActivity } from "../core/activity.ts";
 import { createBuilder, ProcessExitedError, TimeoutError } from "./builder.ts";
@@ -499,7 +500,8 @@ export function registerAll(pi: ExtensionAPI): void {
         `budget (${REVIEWER_EDIT_CAP_LINES} lines); larger changes are the builder's job.\n` +
         `- If validation fails, or the work doesn't meet a requirement and the fix isn't trivial, report: ` +
         `FAIL with specific findings (what failed, expected vs actual, which requirement) for the builder.\n\n` +
-        `End with a clear PASS or FAIL and your findings.`;
+        `IMPORTANT: end your reply with a single line that is exactly "PASS" or "FAIL" (one word), followed ` +
+        `by your findings. Do not leave the verdict only in your reasoning — state it as reply text.`;
 
       run.activeRole = "reviewer";
       let result;
@@ -524,9 +526,46 @@ export function registerAll(pi: ExtensionAPI): void {
           { checkpointId: checkpoint.id, interrupted: true, digest: result.digestText },
         );
       }
+
+      // Extract the PASS/FAIL verdict. Small local models often reason entirely
+      // in thinking and emit no final text reply, so we scan text AND thinking.
+      let v = extractVerdict(result.events);
+      // If still no clear verdict, force one with a short follow-up (the model
+      // did the work; we just need it to state the outcome plainly).
+      if (v.result === null) {
+        run.activeRole = "reviewer";
+        try {
+          await slot.handle.send(
+            `You did not end with a clear verdict. Reply with exactly one word — PASS or FAIL — on its own ` +
+              `line, then a brief reason. Nothing else.`,
+          );
+          const followup = await slot.handle.waitForEnd(BUILDER_TIMEOUT_MS);
+          v = extractVerdict(followup);
+        } finally {
+          run.activeRole = null;
+        }
+        await refreshWidget(run, ctx);
+      }
+
+      if (v.result === null) {
+        // Even after the follow-up, no verdict. Don't claim one — tell the
+        // orchestrator it's inconclusive so it doesn't silently advance.
+        return toolResult(
+          `Reviewer for "${checkpoint.id}" produced NO CLEAR VERDICT (it did not state PASS or FAIL). Do NOT ` +
+            `assume it passed. Either reviewer_run("${checkpoint.id}") again, or send the checkpoint back to a ` +
+            `builder. What it did:\n\n${result.digestText}`,
+          { checkpointId: checkpoint.id, verdict: null, digest: result.digestText },
+        );
+      }
+
+      const findings = (v.text || v.thinking).slice(0, 600);
+      const advice =
+        v.result === "PASS"
+          ? `Verdict: PASS — the checkpoint is accepted. Advance to the next checkpoint.`
+          : `Verdict: FAIL — do NOT advance. Send these findings to the builder via builder_message, then reviewer_run again.`;
       return toolResult(
-        `Reviewer finished checkpoint "${checkpoint.id}". Read its PASS/FAIL verdict and findings below, then advance or send back to a builder.\n\n${result.digestText}`,
-        { checkpointId: checkpoint.id, digest: result.digestText },
+        `Reviewer for "${checkpoint.id}" — ${advice}\n\nReviewer's findings:\n${findings}\n\n${result.digestText}`,
+        { checkpointId: checkpoint.id, verdict: v.result, digest: result.digestText },
       );
     },
   });
