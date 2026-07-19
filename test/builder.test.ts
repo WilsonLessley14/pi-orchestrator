@@ -8,12 +8,13 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const fakePi = join(__dirname, "fixtures", "fake-pi.ts");
 const repoRoot = join(__dirname, "..");
 
-function fakeBuilder(scenario: "happy" | "hang" | "crash" | "compaction") {
+function fakeBuilder(scenario: "happy" | "hang" | "crash" | "compaction", extraArgs?: string[]) {
   return createBuilder({
     cwd: repoRoot,
     sessionFile: join(repoRoot, ".pi-test-session"),
     spawnCommand: process.execPath,
     spawnArgv: [fakePi],
+    extraArgs,
     // fake-pi.ts reads its behavior from FAKE_PI_SCENARIO; spawn doesn't take
     // env overrides in SpawnOptions, so scenario selection happens via a
     // wrapper env var set for this test process before requiring the child
@@ -53,6 +54,30 @@ test("status reports alive with get_state data while the child is running", asyn
     assert.equal((s.state as { messageCount: number }).messageCount, 1);
     await b.waitForEnd(5000);
     await b.kill();
+  });
+});
+
+test("extraArgs (worker exclude-tools) reach the spawned child", async () => {
+  await withScenario("happy", async () => {
+    const b = fakeBuilder("happy", ["--exclude-tools", "reviewer_run,builder_run"]);
+    await b.start("do the thing");
+    const s = await b.status();
+    assert.equal((s.state as { excludeTools: string }).excludeTools, "reviewer_run,builder_run");
+    await b.waitForEnd(5000);
+    await b.kill();
+  });
+});
+
+test("kill() actually terminates the child process (no leak)", async () => {
+  await withScenario("hang", async () => {
+    const b = fakeBuilder("hang");
+    await b.start("churn");
+    // let the child spawn, grab its liveness, then kill and confirm it's gone
+    const alive = await b.status();
+    assert.equal(alive.alive, true);
+    await b.kill();
+    const after = await b.status();
+    assert.equal(after.alive, false);
   });
 });
 

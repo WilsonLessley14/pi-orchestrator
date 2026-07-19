@@ -18,7 +18,7 @@ import { digest } from "../core/digest.ts";
 import { renderWidgetPanels, type CheckpointOutcome, type BuilderInfo, type WidgetModel } from "../core/render.ts";
 import { foldActivity, renderActivity, type BuilderActivity } from "../core/activity.ts";
 import { createBuilder, ProcessExitedError, TimeoutError } from "./builder.ts";
-import { makeSlot, type AgentSlot, type AgentRole } from "./agent-slot.ts";
+import { makeSlot, workerExcludeArgs, type AgentSlot, type AgentRole } from "./agent-slot.ts";
 import { newBudget, chargeEdit, type EditBudget } from "../core/edit-cap.ts";
 import type { BuilderEvent } from "../core/rpc.ts";
 
@@ -410,6 +410,7 @@ export function registerAll(pi: ExtensionAPI): void {
     const handle = createBuilder({
       cwd: ctx.cwd,
       sessionFile: join(ctx.cwd, ".pi", "orchestrator-reviewer-session"),
+      extraArgs: workerExcludeArgs(), // no agent-spawning tools on the reviewer
     });
     const slot = makeSlot("reviewer", handle);
     r.agents.set("reviewer", slot);
@@ -541,6 +542,7 @@ export function registerAll(pi: ExtensionAPI): void {
     const builder = createBuilder({
       cwd: ctx.cwd,
       sessionFile: join(ctx.cwd, ".pi", "orchestrator-builder-session"),
+      extraArgs: workerExcludeArgs(), // no agent-spawning tools on the builder
     });
     const builder0 = makeSlot("builder", builder);
     run = {
