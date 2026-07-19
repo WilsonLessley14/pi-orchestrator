@@ -16,6 +16,8 @@ import { transition, type RunState } from "../core/state.ts";
 import { decide, type FailureKind } from "../core/policy.ts";
 import { digest } from "../core/digest.ts";
 import { extractVerdict } from "../core/verdict.ts";
+import { builderClaimedDone } from "../core/completion.ts";
+import { runValidation, formatFailures } from "./validate.ts";
 import { renderWidgetPanels, type CheckpointOutcome, type BuilderInfo, type WidgetModel } from "../core/render.ts";
 import { foldActivity, renderActivity, type BuilderActivity } from "../core/activity.ts";
 import { createBuilder, ProcessExitedError, TimeoutError } from "./builder.ts";
@@ -35,6 +37,12 @@ const STALL_WARN_MS = 5 * 60 * 1000; // 5 minutes
 // written/edited in a checkpoint, its turn is aborted and handed back to the
 // orchestrator (the fix is bigger than "minor" — send it to a builder).
 const REVIEWER_EDIT_CAP_LINES = 40;
+// The builder settles its turn whenever the model yields — often mid-work. The
+// completion gate (see below) nudges it to keep going when it hasn't claimed
+// DONE, or when the validation commands still fail. Bound the nudges so a
+// builder that can't finish doesn't loop forever — after this many, hand what
+// exists to the reviewer (which will FAIL it) rather than spin.
+const BUILDER_COMPLETION_NUDGES = 3;
 
 // Build the tool-result shape pi requires: `text` is what the LLM reads and
 // what the TUI renders; `details` carries the structured payload. Returning a
@@ -286,6 +294,69 @@ export function registerAll(pi: ExtensionAPI): void {
     }
   }
 
+  // The builder completion gate. runAgentTask returns the moment the builder
+  // settles its turn — but a settled turn is NOT a finished checkpoint (local
+  // models yield mid-work constantly). So before handing to the reviewer we
+  // gate on two signals, nudging the builder back into the SAME session between
+  // attempts (send() keeps its context):
+  //   1. Sentinel: did it end with "DONE"? If not, it yielded mid-work — tell
+  //      it to keep going.
+  //   2. Backstop: if it claims DONE, run the validation commands ourselves. If
+  //      they fail, feed the failures back so it fixes them.
+  // Bounded by BUILDER_COMPLETION_NUDGES; past that we return the last result
+  // (the reviewer will catch remaining problems) rather than loop forever.
+  // Returns the final events/digest plus how the gate resolved, for the report.
+  async function driveBuilderToCompletion(
+    r: RunContext,
+    slot: AgentSlot,
+    checkpoint: Checkpoint,
+    first: { digestText: string; events: BuilderEvent[] },
+    ctx: ExtensionContext,
+  ): Promise<{ digestText: string; events: BuilderEvent[]; gate: "validated" | "no-validation" | "gave-up" }> {
+    let result = first;
+    for (let nudge = 0; nudge <= BUILDER_COMPLETION_NUDGES; nudge++) {
+      // A human /inspect ended the turn early — don't nudge; surface it as-is.
+      if (slot.interrupted) return { ...result, gate: "gave-up" };
+
+      if (!builderClaimedDone(result.events)) {
+        if (nudge === BUILDER_COMPLETION_NUDGES) return { ...result, gate: "gave-up" };
+        result = await runAgentTask(
+          r,
+          slot,
+          checkpoint,
+          `You ended your turn without finishing. You have NOT completed checkpoint "${checkpoint.id}" — ` +
+            `keep implementing every remaining requirement, do not stop to summarize or ask. When (and only ` +
+            `when) every requirement is implemented and the validation commands would pass, end your reply ` +
+            `with a line containing exactly the word DONE.`,
+          ctx,
+        );
+        continue;
+      }
+
+      // It claims DONE — verify against the objective backstop.
+      if (checkpoint.validation.length === 0) return { ...result, gate: "no-validation" };
+      const validation = await runValidation(checkpoint.validation, ctx.cwd);
+      pi.appendEntry("pi-orchestrator-builder-validation", {
+        checkpointId: checkpoint.id,
+        ok: validation.ok,
+        nudge,
+        atMs: Date.now(),
+      });
+      if (validation.ok) return { ...result, gate: "validated" };
+
+      if (nudge === BUILDER_COMPLETION_NUDGES) return { ...result, gate: "gave-up" };
+      result = await runAgentTask(
+        r,
+        slot,
+        checkpoint,
+        `You said DONE, but the validation commands still fail. Fix these and continue until they pass, ` +
+          `then end with DONE again:\n\n${formatFailures(validation)}`,
+        ctx,
+      );
+    }
+    return { ...result, gate: "gave-up" };
+  }
+
   pi.registerTool({
     name: "builder_run",
     label: "Run builder tranche",
@@ -328,13 +399,21 @@ export function registerAll(pi: ExtensionAPI): void {
         `aim to make them all pass before you finish:\n${validation}\n\n` +
         `IMPORTANT: implement the FULL scope of this checkpoint. Do not stop early, leave TODOs, stub out ` +
         `functions, or hand back partial work — finish every requirement so the validation commands pass. ` +
-        `Only stop when the checkpoint is completely implemented.`;
+        `When (and only when) every requirement is implemented, end your reply with a line containing exactly ` +
+        `the word DONE. If you end your turn without DONE, you will be told to keep going.`;
 
       const slot = builderSlot(run);
       run.activeRole = "builder"; // widget highlights builder; /inspect targets it
       let result;
+      let gate: "validated" | "no-validation" | "gave-up";
       try {
-        result = await runAgentTask(run, slot, checkpoint, task, ctx);
+        const first = await runAgentTask(run, slot, checkpoint, task, ctx);
+        // A settled turn isn't a finished checkpoint — gate on the DONE sentinel
+        // and a validation backstop, nudging the builder until it's actually
+        // done (bounded), before handing to the reviewer.
+        const driven = await driveBuilderToCompletion(run, slot, checkpoint, first, ctx);
+        result = { digestText: driven.digestText, events: driven.events };
+        gate = driven.gate;
       } finally {
         run.activeRole = null;
       }
@@ -346,9 +425,19 @@ export function registerAll(pi: ExtensionAPI): void {
           { checkpointId: checkpoint.id, interrupted: true, digest: result.digestText },
         );
       }
+      if (gate === "gave-up") {
+        return toolResult(
+          `Builder for "${checkpoint.id}" did NOT reach a confirmed-complete state — after ${BUILDER_COMPLETION_NUDGES} nudges it still hadn't signalled DONE with passing validation. It may be genuinely stuck or the checkpoint may be too large. You can still reviewer_run("${checkpoint.id}") to get findings, but expect a FAIL; consider builder_message with more guidance, or splitting the checkpoint.\n\n${result.digestText}`,
+          { checkpointId: checkpoint.id, gate, nextStep: "reviewer_run", digest: result.digestText },
+        );
+      }
+      const gateNote =
+        gate === "validated"
+          ? `Builder finished "${checkpoint.id}" and its validation commands PASSED a pre-check.`
+          : `Builder finished "${checkpoint.id}" (no validation commands defined for a pre-check).`;
       return toolResult(
-        `Builder finished checkpoint "${checkpoint.id}". NEXT STEP: call reviewer_run("${checkpoint.id}") — the reviewer runs the validation and judges the result. Do NOT run validation yourself.\n\n${result.digestText}`,
-        { checkpointId: checkpoint.id, nextStep: "reviewer_run", digest: result.digestText },
+        `${gateNote} NEXT STEP: call reviewer_run("${checkpoint.id}") — the reviewer runs the validation and judges the result. Do NOT run validation yourself.\n\n${result.digestText}`,
+        { checkpointId: checkpoint.id, gate, nextStep: "reviewer_run", digest: result.digestText },
       );
     },
   });
