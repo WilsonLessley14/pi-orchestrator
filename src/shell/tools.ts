@@ -663,6 +663,19 @@ export function registerAll(pi: ExtensionAPI): void {
         );
       }
 
+      // Record a PASS in the checkpoint's structured outcome so the widget shows
+      // it as accepted (✓ validated). Previously a PASS reached the orchestrator
+      // as advice text only, leaving the panel stuck on "active"/VALIDATING even
+      // after acceptance. A FAIL is NOT terminal here — the checkpoint goes back
+      // to the builder for another round — so we leave it "active" (in progress)
+      // rather than "failed", which is reserved for a give-up (✗). Preserve the
+      // attempt count already recorded for this checkpoint.
+      if (v.result === "PASS") {
+        const attempts = run.outcomes.get(checkpoint.id)?.attempts ?? 1;
+        setOutcome(run, checkpoint.id, "validated", attempts);
+        await refreshWidget(run, ctx);
+      }
+
       const findings = (v.text || v.thinking).slice(0, 600);
       const advice =
         v.result === "PASS"
