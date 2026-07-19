@@ -58,6 +58,27 @@ function charWidth(cp: number): number {
   // Wide / fullwidth ranges (subset that actually shows up in model output).
   if (
     (cp >= 0x1100 && cp <= 0x115f) || // Hangul Jamo
+    // Emoji-presentation symbols that live BELOW the 0x1F300 plane and render as
+    // TWO columns. Small local models sprinkle these through their reasoning
+    // (✅ U+2705, ❌, ⚠️, ▶️, ⭐, …). Missing them undercounts the line width, so
+    // a "full-width" panel row spills one column over and crashes pi's TUI (the
+    // 201 > 200 crash). These are the Emoji_Presentation=Yes code points in the
+    // Miscellaneous-Symbols / Dingbats / arrows-and-misc-technical area.
+    cp === 0x203c || cp === 0x2049 || // ‼ ⁉
+    cp === 0x2122 || cp === 0x2139 || // ™ ℹ
+    (cp >= 0x2194 && cp <= 0x2199) || // arrows
+    (cp >= 0x21a9 && cp <= 0x21aa) ||
+    (cp >= 0x231a && cp <= 0x231b) || // ⌚ ⌛
+    cp === 0x2328 || cp === 0x23cf ||
+    (cp >= 0x23e9 && cp <= 0x23f3) || // media controls / clocks
+    (cp >= 0x23f8 && cp <= 0x23fa) ||
+    cp === 0x24c2 ||
+    (cp >= 0x25aa && cp <= 0x25ab) ||
+    cp === 0x25b6 || cp === 0x25c0 ||
+    (cp >= 0x25fb && cp <= 0x25fe) || // ◻ ◼ ◽ ◾
+    (cp >= 0x2600 && cp <= 0x27bf) || // Misc Symbols + Dingbats (✅ ❌ ⚠ ⭐ ✔ ✨ …)
+    cp === 0x2934 || cp === 0x2935 ||
+    (cp >= 0x2b00 && cp <= 0x2bff) || // arrows / stars / geometric (⬅ ⭐ ⬛ …)
     (cp >= 0x2e80 && cp <= 0x303e) || // CJK radicals … symbols
     (cp >= 0x3041 && cp <= 0x33ff) || // Hiragana … CJK compat
     (cp >= 0x3400 && cp <= 0x4dbf) || // CJK Ext A
