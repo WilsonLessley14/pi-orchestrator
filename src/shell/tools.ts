@@ -44,6 +44,9 @@ function toolResult(text: string, details: Record<string, unknown> = {}): ToolRe
 
 interface RunContext {
   spec: Spec;
+  /** Path to the loaded spec .md, so the reviewer can be pointed at it (rather
+   * than fed a big diff — these are small local models). */
+  specPath: string;
   state: RunState;
   outcomes: Map<string, CheckpointOutcome>;
   // Supervised agents keyed by role (builder today; reviewer slots in later).
@@ -475,15 +478,18 @@ export function registerAll(pi: ExtensionAPI): void {
       const validation = checkpoint.validation.map((v) => `  $ ${v}`).join("\n");
       const task =
         `You are the REVIEWER for checkpoint "${checkpoint.id}".\n\n` +
-        `Goal of the checkpoint: ${checkpoint.goal}\n\n` +
+        `Goal: ${checkpoint.goal}\n\n` +
+        `Requirements for this checkpoint:\n${checkpoint.requirements}\n\n` +
+        `The full spec is at ${run.specPath} — read its "## Context" section if you need the domain/` +
+        `conventions to judge conformance, but don't read more than you need (keep context small).\n\n` +
         `Run these validation commands from the repo root and observe the results:\n${validation}\n\n` +
-        `Then judge:\n` +
-        `- If everything passes and matches the goal, report: PASS.\n` +
+        `Then judge the built work against the requirements AND the validation:\n` +
+        `- If it passes validation and satisfies the requirements, report: PASS.\n` +
         `- If there is a SMALL, obvious fix (a typo, a missing import, a one-line correction), make it ` +
         `with your edit tools and re-run the validation. Keep fixes MINIMAL — you have a limited edit ` +
         `budget (${REVIEWER_EDIT_CAP_LINES} lines); larger changes are the builder's job.\n` +
-        `- If validation fails and the fix is not trivial, report: FAIL, with specific findings ` +
-        `(what failed, expected vs actual, which requirement) for the builder to address.\n\n` +
+        `- If validation fails, or the work doesn't meet a requirement and the fix isn't trivial, report: ` +
+        `FAIL with specific findings (what failed, expected vs actual, which requirement) for the builder.\n\n` +
         `End with a clear PASS or FAIL and your findings.`;
 
       run.activeRole = "reviewer";
@@ -547,6 +553,7 @@ export function registerAll(pi: ExtensionAPI): void {
     const builder0 = makeSlot("builder", builder);
     run = {
       spec: result.spec,
+      specPath: path,
       state: { kind: "idle" },
       outcomes: new Map(),
       agents: new Map<AgentRole, AgentSlot>([["builder", builder0]]),
