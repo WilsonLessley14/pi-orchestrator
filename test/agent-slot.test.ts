@@ -36,3 +36,37 @@ test("the AgentSlot shape carries everything a live panel needs", () => {
   s.interrupted = true;
   assert.equal(s.activity.lastInputTokens, 30000);
 });
+
+// --- worker process marker (env) --------------------------------------------
+// The extension auto-loads in every pi process, including the builder/reviewer
+// workers. Orchestrator-only wiring (the read-only bash-guard) must be skipped
+// in workers, or the builder can't run its own build/validation commands. That
+// gate keys off an env marker set on worker children.
+import { workerEnv, isWorkerProcess, WORKER_ENV_FLAG, workerExcludeArgs } from "../src/shell/agent-slot.ts";
+
+test("workerExcludeArgs denies the agent-spawning tools (not bash)", () => {
+  const args = workerExcludeArgs();
+  assert.equal(args[0], "--exclude-tools");
+  const excluded = args[1].split(",");
+  assert.ok(excluded.includes("builder_run"));
+  assert.ok(excluded.includes("reviewer_run"));
+  // bash is NOT excluded — the builder needs it to build/validate its work
+  assert.ok(!excluded.includes("bash"), "bash must stay available to workers");
+});
+
+test("workerEnv sets the worker marker on top of the base env", () => {
+  const env = workerEnv({ PATH: "/usr/bin", HOME: "/home/x" });
+  assert.equal(env[WORKER_ENV_FLAG], "1");
+  assert.equal(env.PATH, "/usr/bin"); // base env preserved
+  assert.equal(env.HOME, "/home/x");
+});
+
+test("isWorkerProcess is true only when the marker is set", () => {
+  assert.equal(isWorkerProcess({ [WORKER_ENV_FLAG]: "1" }), true);
+  assert.equal(isWorkerProcess({}), false); // orchestrator process
+  assert.equal(isWorkerProcess({ [WORKER_ENV_FLAG]: "0" }), false);
+});
+
+test("workerEnv output round-trips through isWorkerProcess", () => {
+  assert.equal(isWorkerProcess(workerEnv({})), true);
+});
