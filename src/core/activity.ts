@@ -29,8 +29,9 @@ export interface BuilderActivity {
 }
 
 const FILE_ARG_KEYS = ["path", "file_path", "filePath", "file"];
-// How many recent tool entries to keep. The widget shows at most this many.
-const MAX_RECENT = 5;
+// How many recent tool entries to keep. Must be >= the widget's tool-log region
+// (TOOL_LOG_LINES in render.ts) so the panel can fill it.
+const MAX_RECENT = 6;
 // Cap the thinking tail (it can stream a lot); we only show the last few lines.
 const THINKING_BUDGET = 1200;
 

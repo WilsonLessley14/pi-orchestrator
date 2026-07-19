@@ -21,9 +21,9 @@ test("the log rolls: keeps only the last N tool entries, newest last", () => {
   for (let i = 0; i < 8; i++) {
     a = foldActivity(a, { kind: "tool_execution_start", tool: `t${i}`, args: {} }, i * 10);
   }
-  // default max is 5
-  assert.equal(a.recent.length, 5);
-  assert.equal(a.recent[0].tool, "t3"); // t0..t2 rolled off
+  // default max is 6 (matches the widget's tool-log region)
+  assert.equal(a.recent.length, 6);
+  assert.equal(a.recent[0].tool, "t2"); // t0..t1 rolled off
   assert.equal(a.recent.at(-1)!.tool, "t7");
 });
 
