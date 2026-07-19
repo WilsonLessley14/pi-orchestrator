@@ -71,3 +71,52 @@ test("is a pure function of its inputs: same args produce identical output", () 
   const b = renderWidget(state, checkpoints, outcomes, builder, 5000);
   assert.deepEqual(a, b);
 });
+
+// --- N-panel widget: no rendered line may exceed the terminal width ---------
+// pi crashes the whole TUI if any custom-component line is wider than the
+// terminal ("Rendered line N exceeds terminal width"). Body lines carry
+// arbitrary streamed model text, so this must hold even with wide (CJK/emoji)
+// glyphs in the thinking region — the exact scenario that crashed a live run.
+import { renderWidgetPanels, type WidgetModel } from "../src/core/render.ts";
+import { visibleLen } from "../src/core/panels.ts";
+import { emptyActivity, foldActivity } from "../src/core/activity.ts";
+
+function modelWithThinking(thinking: string): WidgetModel {
+  let activity = emptyActivity(0);
+  activity = foldActivity(activity, { kind: "tool_execution_start", tool: "edit", args: { path: "src/core/id.rs" } }, 100);
+  activity = foldActivity(activity, { kind: "message_update", text: "", thinking }, 200);
+  return {
+    state: { kind: "builder_running", checkpointId: "1-first", attempt: 1, startedAtMs: 0 },
+    checkpoints: [cp("1-first"), cp("2-second")],
+    outcomes: [{ id: "1-first", status: "active", attempts: 1 }],
+    orchestratorPct: 72,
+    activeRole: "builder",
+    builder: { info: { alive: true, contextPct: 2 }, activity },
+    reviewer: { info: { alive: false } },
+  };
+}
+
+test("renderWidgetPanels never emits a line wider than the terminal (incl. wide chars)", () => {
+  // Streamed reasoning peppered with CJK + emoji, like the crashing run.
+  const m = modelWithThinking(
+    "思考中… wiring `crate::core::types::{Column, Priority}` 🚀 now, then position.rs — 中文中文中文中文",
+  );
+  // Include 200 (the width that crashed) and a range around common sizes.
+  for (const width of [200, 201, 160, 120, 100, 80, 76, 60, 40]) {
+    const lines = renderWidgetPanels(m, 1000, width);
+    for (const line of lines) {
+      assert.ok(
+        visibleLen(line) <= width,
+        `width=${width}: line visibleLen ${visibleLen(line)} exceeds terminal (${JSON.stringify(line)})`,
+      );
+    }
+  }
+});
+
+test("renderWidgetPanels stays within width for plain ASCII too (regression guard)", () => {
+  const m = modelWithThinking("building the parser, adding tests for the id module and position math");
+  for (const width of [200, 120, 80]) {
+    const lines = renderWidgetPanels(m, 1000, width);
+    for (const line of lines) assert.ok(visibleLen(line) <= width, `width=${width}: overflow`);
+  }
+});

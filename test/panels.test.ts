@@ -29,6 +29,36 @@ test("truncateVisible cuts to the visible budget and adds an ellipsis", () => {
   assert.equal(truncateVisible("short", 10), "short"); // no change when it fits
 });
 
+test("visibleLen counts wide chars (CJK/emoji) as 2 columns", () => {
+  // The pi TUI crashes if a rendered line exceeds the terminal width; a wide
+  // glyph counted as 1 spills the padded line one column over. Count it as 2.
+  assert.equal(visibleLen("中文"), 4); // two CJK ideographs
+  assert.equal(visibleLen("a中b"), 4); // 1 + 2 + 1
+  assert.equal(visibleLen("🚀"), 2); // emoji (surrogate pair, one glyph)
+  assert.equal(visibleLen("é"), 1); // precomposed accent stays width 1
+});
+
+test("truncateVisible never exceeds the budget even with wide chars", () => {
+  // Budget 5, content all wide: must land at <= 5 including the ellipsis, and
+  // must not split a surrogate pair.
+  const t = truncateVisible("中文中文中文", 5);
+  assert.ok(visibleLen(t) <= 5, `visible width ${visibleLen(t)} should be <= 5`);
+  assert.ok(t.endsWith("…"));
+  const e = truncateVisible("🚀🚀🚀🚀", 5);
+  assert.ok(visibleLen(e) <= 5, `emoji width ${visibleLen(e)} should be <= 5`);
+  // no lone surrogate left dangling before the ellipsis
+  assert.ok(!/[\uD800-\uDBFF]…$/.test(e), "no split surrogate before the ellipsis");
+});
+
+test("renderPanel keeps a consistent border width when body has wide chars", () => {
+  // This is the crash scenario: streamed model text with a CJK/emoji glyph in
+  // the thinking region. Every line must still be exactly inner+2 columns.
+  const wide: Panel = { title: "builder", color: TEAL, body: ["思考中… 🚀 building the parser now"] };
+  const lines = renderPanel(wide, 20);
+  const widths = lines.map(visibleLen);
+  assert.ok(widths.every((w) => w === 22), `all lines inner+2=22, got ${widths.join(",")}`);
+});
+
 test("renderPanel draws a closed border of consistent width", () => {
   const lines = renderPanel(status, 20);
   const widths = lines.map(visibleLen);

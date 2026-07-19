@@ -5,7 +5,7 @@
 import type { Checkpoint } from "./spec.ts";
 import type { RunState } from "./state.ts";
 import { renderActivity, renderActivityFixed, type BuilderActivity } from "./activity.ts";
-import { layoutAllPanels, LILAC, TEAL, YELLOW, type Panel } from "./panels.ts";
+import { layoutAllPanels, truncateVisible, LILAC, TEAL, YELLOW, type Panel } from "./panels.ts";
 
 export interface CheckpointOutcome {
   id: string;
@@ -211,5 +211,9 @@ export function renderWidgetPanels(m: WidgetModel, nowMs: number, width: number)
     },
   ];
 
-  return layoutAllPanels(panels, width);
+  // Hard backstop: pi crashes the entire TUI if ANY rendered line exceeds the
+  // terminal width. Body lines carry arbitrary streamed model text, so despite
+  // per-line truncation upstream a measurement edge case must never spill over.
+  // Clamp every emitted row to `width` — cheap insurance against a full crash.
+  return layoutAllPanels(panels, width).map((row) => truncateVisible(row, width));
 }
