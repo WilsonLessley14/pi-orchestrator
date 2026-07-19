@@ -19,6 +19,9 @@ const scenario = process.env.FAKE_PI_SCENARIO ?? "happy";
 // that freshSession() rotates it between phases. Mirrors pi's real arg.
 const sessionDirIdx = process.argv.indexOf("--session-dir");
 const sessionDir = sessionDirIdx !== -1 ? process.argv[sessionDirIdx + 1] : "";
+// Report --exclude-tools so a test can assert worker agents deny agent-spawning.
+const excludeIdx = process.argv.indexOf("--exclude-tools");
+const excludeTools = excludeIdx !== -1 ? process.argv[excludeIdx + 1] : "";
 
 function emit(obj: unknown) {
   process.stdout.write(JSON.stringify(obj) + "\n");
@@ -50,7 +53,7 @@ rl.on("line", (line) => {
       id,
       command: "get_state",
       success: true,
-      data: { messageCount: 1, sessionDir },
+      data: { messageCount: 1, sessionDir, excludeTools },
     });
     return;
   }

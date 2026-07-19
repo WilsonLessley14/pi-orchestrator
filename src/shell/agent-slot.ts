@@ -12,6 +12,26 @@ import { emptyActivity, type BuilderActivity } from "../core/activity.ts";
 // union (not an enum) for erasable-syntax compatibility.
 export type AgentRole = "builder" | "reviewer";
 
+// Worker agents (builder, reviewer) auto-discover the pi-orchestrator extension
+// like any pi session, so without this they'd get the orchestrator's control
+// tools and could spawn agents — a reviewer was observed calling reviewer_run,
+// recursively spawning reviewers (a process leak + role violation). We DENY
+// exactly those tools on workers (skills/extensions/other tools stay enabled).
+// Passed to pi as `--exclude-tools <csv>`.
+export const WORKER_EXCLUDED_TOOLS = [
+  "spec_load",
+  "builder_run",
+  "builder_message",
+  "builder_status",
+  "builder_kill",
+  "reviewer_run",
+];
+
+// The pi args that deny the agent-spawning tools on a worker child.
+export function workerExcludeArgs(): string[] {
+  return ["--exclude-tools", WORKER_EXCLUDED_TOOLS.join(",")];
+}
+
 export interface AgentSlot {
   role: AgentRole;
   handle: BuilderHandle;

@@ -49,6 +49,13 @@ export interface SpawnOptions {
   sessionFile: string;
   piBin?: string;
   /**
+   * Extra pi args appended after `--mode rpc` (before `--session-dir`). Used to
+   * deny the orchestrator's agent-spawning tools on worker agents (see
+   * WORKER_EXCLUDED_TOOLS) so a worker can't spin up itself or a sibling.
+   * Skills/extensions stay enabled — this is a targeted tool denylist.
+   */
+  extraArgs?: string[];
+  /**
    * Test hook: prefix args placed before the always-appended
    * `--session-dir <sessionDir>`. Defaults to `["--mode", "rpc"]`. The
    * session-dir is appended by the builder (not part of this override) so
@@ -97,7 +104,7 @@ export function createBuilder(opts: SpawnOptions): BuilderHandle {
     sinceLastPrompt = [];
     const command = opts.spawnCommand ?? opts.piBin ?? "pi";
     const prefixArgs = opts.spawnArgv ?? ["--mode", "rpc"];
-    const argv = [...prefixArgs, "--session-dir", sessionDir];
+    const argv = [...prefixArgs, ...(opts.extraArgs ?? []), "--session-dir", sessionDir];
     const proc = spawn(command, argv, { cwd: opts.cwd, stdio: ["pipe", "pipe", "inherit"] });
 
     const lineReader = createInterface({ input: proc.stdout, terminal: false });
@@ -250,14 +257,44 @@ export function createBuilder(opts: SpawnOptions): BuilderHandle {
   async function kill(): Promise<void> {
     rl?.close();
     rl = null;
-    if (child && !exited) {
-      child.stdin.end();
-      child.kill();
-    }
+    const proc = child;
+    // Detach shared state now so any stale handlers on `proc` no-op (they guard
+    // on `child !== proc`), but DON'T abandon the process reference until it has
+    // actually exited — otherwise a pi that ignores SIGTERM leaks (this caused a
+    // reviewer-process leak: freshSession -> kill -> respawn, N times).
     child = null;
     exited = null;
     sinceLastPrompt = [];
     pendingResponses.clear();
+
+    if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(hard);
+        resolve();
+      };
+      proc.once("exit", finish);
+      try {
+        proc.stdin.end();
+      } catch {
+        // stdin may already be closed
+      }
+      proc.kill("SIGTERM");
+      // Escalate to SIGKILL if it hasn't exited promptly (pi can ignore/trap
+      // SIGTERM). SIGKILL can't be caught, so the process is guaranteed to die.
+      const hard = setTimeout(() => {
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          // already gone
+        }
+      }, 2000);
+      if (typeof hard.unref === "function") hard.unref();
+    });
   }
 
   function onEvent(handler: (event: BuilderEvent) => void): () => void {
