@@ -70,3 +70,31 @@ test("isWorkerProcess is true only when the marker is set", () => {
 test("workerEnv output round-trips through isWorkerProcess", () => {
   assert.equal(isWorkerProcess(workerEnv({})), true);
 });
+
+// --- per-role thinking level -------------------------------------------------
+
+import { workerThinking, thinkingArgs, thinkingEnvVar } from "../src/shell/agent-slot.ts";
+
+test("a worker inherits the orchestrator's thinking level when no override is set", () => {
+  assert.equal(workerThinking("builder", "xhigh", {}), "xhigh");
+  assert.equal(workerThinking("reviewer", "low", { PI_THINKING_BUILDER: "medium" }), "low");
+});
+
+test("a role's env override sets its thinking level", () => {
+  const env = { PI_THINKING_BUILDER: "medium", PI_THINKING_REVIEWER: " high " };
+  assert.equal(workerThinking("builder", "xhigh", env), "medium");
+  assert.equal(workerThinking("reviewer", "xhigh", env), "high");
+  assert.equal(workerThinking("builder", "xhigh", { PI_THINKING_BUILDER: "" }), "xhigh");
+});
+
+test("an unknown thinking level is refused, naming the variable", () => {
+  assert.throws(
+    () => workerThinking("builder", "xhigh", { PI_THINKING_BUILDER: "hgih" }),
+    /PI_THINKING_BUILDER=hgih is not a thinking level/,
+  );
+});
+
+test("thinking args pass the level to pi, and env var names follow the role", () => {
+  assert.deepEqual(thinkingArgs("medium"), ["--thinking", "medium"]);
+  assert.equal(thinkingEnvVar("reviewer"), "PI_THINKING_REVIEWER");
+});

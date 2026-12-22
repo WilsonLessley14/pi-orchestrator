@@ -21,7 +21,17 @@ import { runValidation, formatFailures } from "./validate.ts";
 import { renderWidgetPanels, type CheckpointOutcome, type BuilderInfo, type WidgetModel } from "../core/render.ts";
 import { foldActivity, renderActivity, type BuilderActivity } from "../core/activity.ts";
 import { createBuilder, ProcessExitedError, TimeoutError } from "./builder.ts";
-import { makeSlot, workerExcludeArgs, workerEnv, isWorkerProcess, type AgentSlot, type AgentRole } from "./agent-slot.ts";
+import {
+  makeSlot,
+  workerExcludeArgs,
+  workerEnv,
+  isWorkerProcess,
+  workerThinking,
+  thinkingArgs,
+  type AgentSlot,
+  type AgentRole,
+  type ThinkingLevel,
+} from "./agent-slot.ts";
 import { newBudget, chargeEdit, type EditBudget } from "../core/edit-cap.ts";
 import type { BuilderEvent } from "../core/rpc.ts";
 
@@ -66,6 +76,8 @@ interface RunContext {
   // widget highlights and /inspect targets). null between runs (orchestrator's
   // turn). Exactly one agent runs at a time — they time-share the model.
   activeRole: AgentRole | null;
+  // Thinking level per role, fixed at load (see workerThinking).
+  thinking: Record<"orchestrator" | AgentRole, ThinkingLevel>;
 }
 
 // The builder slot always exists (created at load). Helper to fetch it.
@@ -527,7 +539,8 @@ export function registerAll(pi: ExtensionAPI): void {
     const handle = createBuilder({
       cwd: ctx.cwd,
       sessionFile: join(ctx.cwd, ".pi", "orchestrator-reviewer-session"),
-      extraArgs: workerExcludeArgs(), // no agent-spawning tools on the reviewer
+      // no agent-spawning tools on the reviewer
+      extraArgs: [...workerExcludeArgs(), ...thinkingArgs(r.thinking.reviewer)],
       env: workerEnv(), // mark as a worker so it doesn't inherit the bash-guard
     });
     const slot = makeSlot("reviewer", handle);
@@ -694,7 +707,7 @@ export function registerAll(pi: ExtensionAPI): void {
   type LoadResult =
     | { ok: false; error: string }
     | { ok: false; violations: { line: number; message: string }[]; path: string }
-    | { ok: true; name: string; checkpoints: Checkpoint[] };
+    | { ok: true; name: string; checkpoints: Checkpoint[]; thinking: RunContext["thinking"] };
 
   async function loadSpec(path: string, ctx: ExtensionContext): Promise<LoadResult> {
     if (!path) return { ok: false, error: "no spec path given" };
@@ -711,10 +724,24 @@ export function registerAll(pi: ExtensionAPI): void {
       return { ok: false, violations: result.violations, path };
     }
 
+    const orchestrator = pi.getThinkingLevel();
+    let thinking: RunContext["thinking"];
+    try {
+      thinking = {
+        orchestrator,
+        builder: workerThinking("builder", orchestrator),
+        reviewer: workerThinking("reviewer", orchestrator),
+      };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message };
+    }
+    pi.appendEntry("pi-orchestrator-thinking", thinking);
+
     const builder = createBuilder({
       cwd: ctx.cwd,
       sessionFile: join(ctx.cwd, ".pi", "orchestrator-builder-session"),
-      extraArgs: workerExcludeArgs(), // no agent-spawning tools on the builder
+      // no agent-spawning tools on the builder
+      extraArgs: [...workerExcludeArgs(), ...thinkingArgs(thinking.builder)],
       env: workerEnv(), // mark as a worker so it doesn't inherit the bash-guard
     });
     const builder0 = makeSlot("builder", builder);
@@ -725,6 +752,7 @@ export function registerAll(pi: ExtensionAPI): void {
       outcomes: new Map(),
       agents: new Map<AgentRole, AgentSlot>([["builder", builder0]]),
       activeRole: null,
+      thinking,
     };
 
     // Live builder view: fold each streamed event into the builder slot's
@@ -798,7 +826,7 @@ export function registerAll(pi: ExtensionAPI): void {
     });
 
     await refreshWidget(run, ctx);
-    return { ok: true, name: result.spec.name, checkpoints: result.spec.checkpoints };
+    return { ok: true, name: result.spec.name, checkpoints: result.spec.checkpoints, thinking };
   }
 
   // Model-callable: the orchestrator loads a spec itself (the /spec-check
@@ -838,8 +866,9 @@ export function registerAll(pi: ExtensionAPI): void {
         `Loaded "${res.name}" — ${checkpoints.length} checkpoint(s). Process them IN ORDER. For each checkpoint, ` +
           `the loop is: (1) builder_run(id) to build it, then (2) reviewer_run(id) — the reviewer runs the ` +
           `validation and reports PASS/FAIL. On PASS advance; on FAIL send the findings via builder_message and ` +
-          `reviewer_run again. You do NOT run validation yourself — that is the reviewer's job.\n\n${rendered}`,
-        { loaded: true, name: res.name, checkpoints },
+          `reviewer_run again. You do NOT run validation yourself — that is the reviewer's job.\n\n${rendered}\n\n` +
+          `Thinking: orchestrator ${res.thinking.orchestrator}, builder ${res.thinking.builder}, reviewer ${res.thinking.reviewer}.`,
+        { loaded: true, name: res.name, checkpoints, thinking: res.thinking },
       );
     },
   });

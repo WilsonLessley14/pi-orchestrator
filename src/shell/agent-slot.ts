@@ -55,6 +55,34 @@ export function isWorkerProcess(env: NodeJS.ProcessEnv = process.env): boolean {
   return env[WORKER_ENV_FLAG] === "1";
 }
 
+// Per-role thinking level. A worker runs at its env override
+// (PI_THINKING_BUILDER / PI_THINKING_REVIEWER) or else at the orchestrator's
+// own level, so a run with no overrides thinks the same in every role. Explicit
+// on every spawn: a worker left to pi's default would get "medium" silently.
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+
+export function thinkingEnvVar(role: AgentRole): string {
+  return `PI_THINKING_${role.toUpperCase()}`;
+}
+
+export function workerThinking(
+  role: AgentRole,
+  orchestratorLevel: ThinkingLevel,
+  env: NodeJS.ProcessEnv = process.env,
+): ThinkingLevel {
+  const raw = env[thinkingEnvVar(role)]?.trim();
+  if (!raw) return orchestratorLevel;
+  if (!(THINKING_LEVELS as readonly string[]).includes(raw)) {
+    throw new Error(`${thinkingEnvVar(role)}=${raw} is not a thinking level (${THINKING_LEVELS.join(", ")})`);
+  }
+  return raw as ThinkingLevel;
+}
+
+export function thinkingArgs(level: ThinkingLevel): string[] {
+  return ["--thinking", level];
+}
+
 export interface AgentSlot {
   role: AgentRole;
   handle: BuilderHandle;
