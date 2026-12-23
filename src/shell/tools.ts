@@ -94,6 +94,11 @@ function activeSlot(r: RunContext): AgentSlot | null {
 
 export function registerAll(pi: ExtensionAPI): void {
   let run: RunContext | null = null;
+  // Set on session_shutdown. pi invalidates our ctx then (and exits after a
+  // failed turn in print mode), but worker events and the heartbeat keep
+  // firing; touching the stale ctx from those callbacks threw uncaught and
+  // crashed the process. After shutdown we paint nothing and stop the workers.
+  let disposed = false;
 
   // Reviewer edit-cap state (reset per reviewer_run). The reviewer runs in its
   // own process so we can't block its edits — we accumulate write/edit lines
@@ -115,6 +120,14 @@ export function registerAll(pi: ExtensionAPI): void {
   // edited blind and rationalized the restriction as if it were the orchestrator.
   // Workers set WORKER_ENV_FLAG (see agent-slot.ts); skip the guard there.
   if (!isWorkerProcess()) {
+    pi.on("session_shutdown", async () => {
+      disposed = true;
+      const r = run;
+      run = null;
+      if (!r) return;
+      await Promise.allSettled([...r.agents.values()].map((slot) => slot.handle.kill()));
+    });
+
     pi.on("tool_call", (event) => {
       if (event.toolName !== "bash") return;
       const command = typeof event.input.command === "string" ? event.input.command : "";
@@ -192,7 +205,18 @@ export function registerAll(pi: ExtensionAPI): void {
   // (so render() gets the real terminal width). orchestrator | builder |
   // reviewer, with the non-active panels dimmed. Reviewer panel appears once a
   // reviewer slot exists.
+  // Painting is best-effort: it runs from event and timer callbacks, where a
+  // throw is uncaught and would kill the run, so a UI failure is swallowed.
   function paintWidget(ctx: ExtensionContext, r: RunContext): void {
+    if (disposed) return;
+    try {
+      paintWidgetUnsafe(ctx, r);
+    } catch {
+      // ctx went stale or the UI rejected the update; the next paint retries.
+    }
+  }
+
+  function paintWidgetUnsafe(ctx: ExtensionContext, r: RunContext): void {
     const atMs = Date.now();
     const orchPct = ctx.getContextUsage?.()?.percent ?? undefined;
     const builder = builderSlot(r);
@@ -547,6 +571,7 @@ export function registerAll(pi: ExtensionAPI): void {
     r.agents.set("reviewer", slot);
 
     handle.onEvent((event) => {
+      if (disposed) return;
       const now = Date.now();
       slot.activity = foldActivity(slot.activity, event, now);
       // Edit cap: charge write/edit tool starts; abort past budget.
@@ -788,13 +813,21 @@ export function registerAll(pi: ExtensionAPI): void {
       }
     };
     const onTick = () => {
+      if (disposed) {
+        stopTick();
+        return;
+      }
       livePaint();
       const silentMs = Date.now() - lastEventMs;
       if (!stallWarned && silentMs >= STALL_WARN_MS) {
         stallWarned = true;
         const mins = Math.round(silentMs / 60000);
         const msg = `pi-orchestrator: builder silent ${mins}m — it may be stalled or compacting. Consider builder_status, or builder_kill + builder_run to reset.`;
-        ctx.ui.notify(msg);
+        try {
+          ctx.ui.notify(msg);
+        } catch {
+          // stale ctx; the audit entry below still records the stall
+        }
         pi.appendEntry("pi-orchestrator-builder-stall", { silentMs, atMs: Date.now() });
       }
     };
@@ -805,6 +838,7 @@ export function registerAll(pi: ExtensionAPI): void {
     };
 
     builder.onEvent((event) => {
+      if (disposed) return;
       const r = run;
       if (!r) return;
       const now = Date.now();
